@@ -1,0 +1,18 @@
+# Tests and dev tooling
+**/*.test.js
+engine/test/
+scripts/
+
+# Repo / CI / local
+.git/
+.github/
+.env
+.env.*
+*.log
+.npmrc
+.DS_Store
+node_modules/
+coverage/
+
+# Docs not needed in tarball (README/LICENSE/CHANGELOG ship by default)
+docs/framework-readiness-report.md

@@ -1,6 +1,8 @@
 # Engineering OS — Mutation Guard Hooks
 
-Fail-closed hooks call `eos guard hook` before application mutations:
+When `eos` resolves on `PATH`, hooks call `eos guard hook` (fail-closed). The shell wrapper is **fail-open** if `eos` is missing so installs never brick the editor.
+
+Hooks when `eos` is available:
 
 | Hook event | Command | Covers |
 |------------|---------|--------|

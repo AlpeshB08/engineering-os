@@ -73,3 +73,10 @@ test('copilot adapter does not claim universal hard-hook enforcement', () => {
   assert.match(content, /engine-only/i);
   assert.match(content, /eos guard capabilities/i);
 });
+
+test('cursor guard wrapper is fail-open when eos CLI is missing', () => {
+  const content = read('adapters/cursor/.cursor/hooks/guard-implementation.sh');
+  assert.match(content, /fail-open/i);
+  assert.match(content, /exit 0\s*$/m);
+  assert.doesNotMatch(content, /exit 1\s*$/m);
+});

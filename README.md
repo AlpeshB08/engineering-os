@@ -63,39 +63,49 @@ on your behalf; **you never have to run a CLI command to resume the workflow.**
 Temporary run artifacts are cleaned automatically on successful completion, while
 the durable delivery record and permanent project metadata are preserved.
 
-## Add Engineering OS to your project (5 steps)
+## Install
 
-**Step 1 — Install the `eos` CLI once (from this repo):**
+**npm (recommended)**
+
+```bash
+npm install -g feature-delivery-cli    # or: npm install -D feature-delivery-cli in your repo
+```
+
+**GitHub**
 
 ```bash
 git clone https://github.com/AlpeshB08/engineering-os
-cd engineering-os && npm install && npm link   # exposes `eos` globally
+cd engineering-os && npm install && npm link
 ```
 
-**Step 2 — Initialize it inside your project:**
+## Quick start (wire into a repo)
 
 ```bash
 cd /path/to/your-app
-eos init      # creates .engineering-os/ and updates .gitignore
-eos detect    # detects your stack and writes the Repository Profile
+eos init
+eos detect
+
+# Cursor — copy adapter from install (global or node_modules)
+EOS_ROOT="$(npm root -g 2>/dev/null)/feature-delivery-cli"
+[ -d "$EOS_ROOT" ] || EOS_ROOT="$(npm root)/feature-delivery-cli"
+cp -R "$EOS_ROOT/adapters/cursor/.cursor" .
+chmod +x .cursor/hooks/guard-implementation.sh
+cp "$EOS_ROOT/adapters/generic/ENGINEERING_OS.md" "$EOS_ROOT/adapters/generic/AGENTS.md" .
+
+eos validate
 ```
 
-**Step 3 — Connect your AI assistant.** Copy the adapter for your tool into your
-project (see [Adapters](#adapters)), e.g. for Claude Code copy
-`adapters/claude-code/CLAUDE.md`. This tells the assistant to follow the active
-`/feature` workflow and drive the `eos` commands for you.
+See [examples/quick-install/README.md](examples/quick-install/README.md) for the full sample.
 
-**Step 4 — Start a feature.** In your AI chat, paste a Jira key, a Figma link, or
-a plain description and ask it to run the `/feature` workflow. Under the hood it runs:
+## Using `/feature`
+
+Start in chat or CLI:
 
 ```bash
-eos feature --jira PROJ-123 --figma <url> --context "what you want built"
+eos feature --jira PROJ-123 --figma 'https://www.figma.com/design/...?node-id=1-2' --context "what to build"
 ```
 
-**Step 5 — Answer in the chat and let it drive.** The workflow stays in one
-conversation: the assistant asks questions, you answer, it re-analyzes and asks the
-next one, then confirms the test strategy and test cases with you **before** writing
-any code, implements, runs tests, does regression, and finishes with a delivery report.
+The assistant drives `eos feature continue` for clarifications, `--confirm test-cases` before code, `--implemented` for test execution, then Figma parity, static analysis, regression, and delivery. See [docs/workflows/feature-development.md](docs/workflows/feature-development.md).
 
 > You never run these yourself — the assistant does — but under the hood each of your
 > answers/approvals is one `eos feature continue` call in the same run:
@@ -109,29 +119,51 @@ any code, implements, runs tests, does regression, and finishes with a delivery 
 > eos feature continue --confirm delivery
 > ```
 
-**Tip:** run `eos status` any time to see the current phase, pending questions, and
-blockers. (Optional: `export ENGINEERING_OS_HOME=/path/to/engineering-os` if the CLI
-can't locate the framework; for Cursor, install `.cursor/hooks.json` for hard mutation
-guards — see [docs/installing-into-a-repo.md](docs/installing-into-a-repo.md).)
+**Tip:** `eos status` shows phase, pending questions, and blockers.
 
-## Should this be published to npm?
+### Guard hook (Cursor)
 
-**Not yet — `npm link` (or install-from-Git) is enough for now.** The `/feature`
-workflow is still stabilizing, and both methods above already give you the global
-`eos` command without publishing anything public.
+- **Optional.** Copy hooks only if you want hard mutation guards during `/feature`.
+- **Missing `eos` on PATH:** wrapper is **fail-open** (edits allowed; stderr warns). No writes outside your repo.
+- **`eos` available:** `eos guard hook` is **fail-closed** for governed application paths during an active run.
+- **Disable locally:** `mv .cursor/hooks.json .cursor/hooks.json.off` and reload Cursor.
 
-Publish to npm later, once the workflow is stable and you want frictionless
-installs across a team (`npm i -g engineering-os`, or `npx engineering-os`). When
-that time comes it is a small step — there is no build, the CLI ships as source:
+### Opt out (not blocked by this workflow)
+
+Engineering OS is optional — Cursor, Claude, Copilot, and other IDEs work without it. To unblock edits, stop a run, or remove EOS from a repo: **[docs/opt-out.md](docs/opt-out.md)**.
+
+### Configuration
+
+| Concern | Where |
+|--------|--------|
+| Figma link | `eos feature --figma '…?node-id=…'` or Jira intake |
+| Figma MCP | `.cursor/mcp.json` Figma server (optional) |
+| Lint / type gate | Your `package.json` scripts (`lint`, `typecheck`, …); `eos intel static-analysis --run` |
+| Coding conventions | `adapters/skill/` + `.engineering-os/knowledge-base/patterns/` + `eos knowledge index` |
+
+### Upgrade and rollback
 
 ```bash
-# one-time, when ready to release publicly
-npm version patch
-npm publish --access public
-# if the name "engineering-os" is taken, publish under a scope, e.g. @alpeshb08/engineering-os
+npm update -g feature-delivery-cli          # or refresh git clone + npm link
+cp -R "$(npm root -g)/feature-delivery-cli/adapters/cursor/.cursor" .   # refresh Cursor files
+eos detect && eos validate
 ```
 
-Until then, teammates install exactly as in Step 1 above.
+Rollback: reinstall a prior version (`npm i -g feature-delivery-cli@<version>`) or restore backup of `.engineering-os/` and `.cursor/`.
+
+### Troubleshooting
+
+**`eos: command not found`**
+
+```bash
+npm install -g feature-delivery-cli
+# or ensure $(npm bin -g) is on PATH
+export ENGINEERING_OS_HOME="$(npm root -g)/feature-delivery-cli"
+```
+
+Cursor hooks need `eos` on a **non-interactive** PATH (nvm/fnm often hide it). Symlink: `sudo ln -s "$(which eos)" /usr/local/bin/eos`.
+
+See [docs/installing-into-a-repo.md](docs/installing-into-a-repo.md) and [docs/publishing.md](docs/publishing.md).
 
 ## CLI (`eos`)
 
@@ -207,6 +239,7 @@ The core `eos` CLI does not depend on the SDK — if it is not installed, only `
 - [Architecture](docs/architecture.md)
 - [Concepts](docs/concepts.md)
 - [Installing into a repo](docs/installing-into-a-repo.md)
+- [Opt out / unblock](docs/opt-out.md)
 - [Engineering Intelligence](docs/intelligence.md)
 - [Mutation enforcement](docs/mutation-enforcement.md)
 - [Feature Development workflow](docs/workflows/feature-development.md)

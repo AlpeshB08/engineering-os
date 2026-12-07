@@ -58,7 +58,11 @@ Committing completed, durable artifacts is optional and useful for auditability.
 
 ## Upgrading the framework
 
-Pull or reinstall Engineering OS, then run `eos validate` in the consumer repo. Workflow IDs are stable; additive phase fields are preferred over breaking renames.
+Pull or reinstall Engineering OS (`npm update -g feature-delivery-cli` or `git pull` + `npm link`), then run `eos validate` in the consumer repo. Workflow IDs are stable; additive phase fields are preferred over breaking renames.
+
+## Opt out or unblock
+
+If hooks or workflow state get in the way, see **[opt-out.md](opt-out.md)** — disable Cursor hooks, `eos abort-run`, or remove `.engineering-os/` without touching application code.
 
 ## Consumer Git behavior
 

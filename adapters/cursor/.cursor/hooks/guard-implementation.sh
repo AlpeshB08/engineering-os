@@ -3,9 +3,10 @@
 #
 # Cursor runs hooks in a non-interactive shell that does not source ~/.zshrc or
 # ~/.bashrc, so a version manager (nvm, fnm, asdf, volta) leaves `eos` off PATH even
-# though it works in your terminal. These hooks are fail-closed, so an unresolvable
-# command would block every file edit and shell command in the editor. Resolve the CLI
-# from several places before giving up, and if we do give up, say exactly how to fix it.
+# though it works in your terminal. When `eos` resolves, enforcement is fail-closed via
+# `eos guard hook`. When `eos` cannot be resolved, this wrapper is fail-open (exit 0) so
+# npm installs and fresh machines are not locked out of editing; install/link `eos` to
+# enable hard enforcement.
 set -uo pipefail
 
 find_node() {
@@ -57,26 +58,25 @@ if [ -n "$NODE_BIN" ]; then
   done
 fi
 
-# Fail closed — but tell the user what to do instead of blocking silently.
+# Fail-open — allow the editor action; enforcement is off until `eos` is on PATH.
 cat >&2 <<'EOM'
-Engineering OS guard hook could not find the `eos` CLI.
+Engineering OS guard hook: `eos` CLI not found — allowing action (fail-open).
 
-The hook is fail-closed, so edits stay blocked until this is fixed. Do NOT disable the
-hook to get moving — that is what lets an agent rewrite recorded decisions and skip
-workflow gates.
+Hard mutation enforcement is inactive. Workflow gates still apply when you run `eos feature`.
 
-Fix it with ONE of:
+To enable fail-closed hooks:
 
-  1. Make eos resolvable from a non-interactive shell:
-       sudo ln -s "$(which eos)" /usr/local/bin/eos
-
-  2. Point the hook at your framework checkout, in ~/.cursor/mcp env or your shell profile
-     that Cursor inherits:
-       export ENGINEERING_OS_HOME=/absolute/path/to/engineering-os
-
-  3. Re-link the CLI:
+  1. Install the CLI globally:
+       npm install -g feature-delivery-cli
+     Or link from a checkout:
        cd /path/to/engineering-os && npm link
 
-Verify with:  eos guard implementation --json
+  2. Ensure `eos` is on PATH in Cursor’s non-interactive shell (version managers often hide it):
+       command -v eos
+
+  3. Or set ENGINEERING_OS_HOME to the package root (recorded by eos init in .engineering-os/state.json).
+
+Verify: eos guard implementation --json
+Disable hooks locally: remove or rename .cursor/hooks.json
 EOM
-exit 1
+exit 0

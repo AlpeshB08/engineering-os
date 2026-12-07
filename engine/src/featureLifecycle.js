@@ -29,6 +29,7 @@ import {
   generateE2eScenarios,
   generateManualScenarios,
   generateUnitScenarios,
+  parseScenariosFromPlan,
 } from './intelligence/testStrategy.js';
 import { addBlocker, clearBlockersByType, hasBlockers } from './orchestration.js';
 import { eosDir } from './paths.js';
@@ -61,6 +62,24 @@ import {
   splitAnswerIntoCriteria,
   writeAcceptanceCriteria,
 } from './intake.js';
+import {
+  FIGMA_PARITY_AGENT_PROMPT,
+  computeUiImplementationFingerprint,
+  detectFigmaParitySource,
+  figmaParityGateSatisfied,
+  isUiFeature,
+  listComponentsInScope,
+  loadParityReport,
+  renderParityReportMarkdown,
+} from './integrations/figmaParity.js';
+import {
+  loadStaticAnalysisReport,
+  renderStaticAnalysisReportMarkdown,
+  staticAnalysisGateReady,
+  staticAnalysisHasBlockingFailures,
+  staticAnalysisRequired,
+  warningsNeedingDecision,
+} from './integrations/staticAnalysisGate.js';
 
 export const FEATURE_STAGES = {
   INTAKE: 'intake',
@@ -68,6 +87,8 @@ export const FEATURE_STAGES = {
   TESTING_STRATEGY: 'testing_strategy',
   TEST_CASES: 'test_cases',
   IMPLEMENT: 'implement',
+  FIGMA_PARITY: 'figma_parity',
+  STATIC_ANALYSIS: 'static_analysis',
   MANUAL_QA: 'manual_qa',
   REGRESSION: 'regression',
   VERIFY: 'verify',
@@ -132,6 +153,28 @@ export function initFeatureSession(run) {
       automated_results: [],
       case_results: [],
     },
+    figma_parity: {
+      required: false,
+      source_mode: null,
+      status: 'pending',
+      all_matched: false,
+      confirmed: false,
+      confirmed_at: null,
+      stale: false,
+      block_reason: null,
+      unresolved: [],
+      implementation_fingerprint: null,
+    },
+    static_analysis: {
+      required: false,
+      status: 'pending',
+      confirmed: false,
+      confirmed_at: null,
+      stale: false,
+      warning_decisions: {},
+      last_run_at: null,
+      implementation_fingerprint: null,
+    },
     completion: null,
   };
   const session = run.feature_session;
@@ -159,6 +202,28 @@ export function initFeatureSession(run) {
   session.regression.manual = session.regression.manual || [];
   session.regression.automated_results = session.regression.automated_results || [];
   session.regression.case_results = session.regression.case_results || [];
+  session.figma_parity = session.figma_parity || {
+    required: false,
+    source_mode: null,
+    status: 'pending',
+    all_matched: false,
+    confirmed: false,
+    confirmed_at: null,
+    stale: false,
+    block_reason: null,
+    unresolved: [],
+    implementation_fingerprint: null,
+  };
+  session.static_analysis = session.static_analysis || {
+    required: false,
+    status: 'pending',
+    confirmed: false,
+    confirmed_at: null,
+    stale: false,
+    warning_decisions: {},
+    last_run_at: null,
+    implementation_fingerprint: null,
+  };
   return session;
 }
 
@@ -267,6 +332,147 @@ export function regressionEvidencePending(session) {
   return results.some((result) => result.status !== 'Passed');
 }
 
+export function syncFigmaParitySession(root, state, run, session) {
+  const contractPath = artifactPath(run.artifacts_dir, 'feature-contract');
+  const contractText = fs.existsSync(contractPath) ? fs.readFileSync(contractPath, 'utf8') : '';
+  const required = isUiFeature(state, run, contractText, root);
+  session.figma_parity.required = required;
+  if (!required) {
+    session.figma_parity.status = 'not_required';
+    return session.figma_parity;
+  }
+  const source = detectFigmaParitySource(root, state);
+  session.figma_parity.source_mode = source.mode;
+  if (source.blockReason) {
+    session.figma_parity.status = 'blocked_no_source';
+    session.figma_parity.block_reason = source.blockReason;
+    return session.figma_parity;
+  }
+  const scope = listComponentsInScope({ root, state, run });
+  const missingNodes = scope.filter((c) => !c.figma_node_id).map((c) => c.name);
+  session.figma_parity.unresolved = missingNodes;
+  const report = loadParityReport(run);
+  session.figma_parity.all_matched = Boolean(report?.all_matched);
+  if (missingNodes.length && !report) {
+    session.figma_parity.status = 'awaiting_node_resolution';
+    session.figma_parity.block_reason = `Unresolved Figma nodes for: ${missingNodes.join(', ')}. Resolve each node id before parity compare.`;
+    return session.figma_parity;
+  }
+  if (!report) {
+    session.figma_parity.status = 'awaiting_report';
+    const dest = artifactPath(run.artifacts_dir, 'figma-parity-report');
+    if (!fs.existsSync(dest)) {
+      fs.writeFileSync(dest, renderParityReportMarkdown({}, { runId: run.id, source }));
+    }
+    return session.figma_parity;
+  }
+  session.figma_parity.status = report.all_matched ? 'passed_pending_confirm' : 'failed';
+  return session.figma_parity;
+}
+
+function figmaParityPending(session) {
+  const fp = session.figma_parity || {};
+  if (!fp.required || fp.status === 'not_required') return false;
+  if (fp.confirmed && fp.all_matched && !fp.stale) return false;
+  return true;
+}
+
+export function staticAnalysisPending(session) {
+  const sa = session.static_analysis || {};
+  if (!sa.required || sa.status === 'not_required') return false;
+  if (sa.confirmed && !sa.stale && sa.status === 'confirmed') return false;
+  return true;
+}
+
+export function syncStaticAnalysisSession(root, state, run, session) {
+  const required = staticAnalysisRequired(root) && Boolean(session.implementation?.summary);
+  session.static_analysis.required = required;
+  if (!required) {
+    session.static_analysis.status = 'not_required';
+    return session.static_analysis;
+  }
+  const report = loadStaticAnalysisReport(root, run);
+  if (!report?.checks) {
+    session.static_analysis.status = 'awaiting_run';
+    const dest = artifactPath(run.artifacts_dir, 'static-analysis-report');
+    if (run.artifacts_dir && !fs.existsSync(dest)) {
+      fs.writeFileSync(dest, renderStaticAnalysisReportMarkdown({}, { runId: run.id }));
+    }
+    return session.static_analysis;
+  }
+  session.static_analysis.last_run_at = report.runAt || report.generated_at || null;
+  if (staticAnalysisHasBlockingFailures(report)) {
+    session.static_analysis.status = 'failed';
+    return session.static_analysis;
+  }
+  const pending = warningsNeedingDecision(report, session.static_analysis.warning_decisions || {});
+  if (pending.length) {
+    session.static_analysis.status = 'warnings_pending';
+    return session.static_analysis;
+  }
+  session.static_analysis.status = session.static_analysis.confirmed && !session.static_analysis.stale
+    ? 'confirmed'
+    : 'passed_pending_confirm';
+  return session.static_analysis;
+}
+
+function renderStaticAnalysisMessage(root, state, run, session) {
+  syncStaticAnalysisSession(root, state, run, session);
+  const sa = session.static_analysis;
+  const report = loadStaticAnalysisReport(root, run);
+  const lines = [
+    '## Static analysis gate (lint / type / format — required before manual QA, regression, and verify)',
+    '',
+    `Status: **${sa.status}**`,
+    '',
+    'Run checks: `eos intel static-analysis --run`',
+    '',
+    'Record warning decisions:',
+    '`eos feature continue --static-warning <finding-id> --static-action fix`',
+    '`eos feature continue --static-warning <finding-id> --static-action accept --static-reason "..."`',
+    '',
+    'When all checks pass and warnings are decided: `eos feature continue --confirm static-analysis`',
+  ];
+  if (report?.checks) {
+    lines.push('', renderStaticAnalysisReportMarkdown(report, { runId: run.id }));
+  } else {
+    lines.push('', '_No report yet._ Run static analysis before confirming.');
+  }
+  return lines.join('\n');
+}
+
+function renderFigmaParityMessage(root, state, run, session) {
+  syncFigmaParitySession(root, state, run, session);
+  const fp = session.figma_parity;
+  const report = loadParityReport(run);
+  const lines = [
+    '## Figma parity check (required before manual QA, regression, and verify)',
+    '',
+    `Source mode: **${fp.source_mode || 'none'}**`,
+    fp.block_reason ? `**Blocked:** ${fp.block_reason}` : '',
+    fp.unresolved?.length
+      ? `**Unresolved nodes (STOP — do not guess):** ${fp.unresolved.join(', ')}`
+      : '',
+    '',
+    '### Reproducible agent prompt',
+    '',
+    '```',
+    FIGMA_PARITY_AGENT_PROMPT,
+    '```',
+    '',
+    'Ingest results: `eos intel figma-parity --from-json <path>` then `eos feature continue --confirm figma-parity`.',
+  ].filter(Boolean);
+  if (report?.raw) {
+    lines.push('', '### Current parity report', '', report.raw);
+  } else if (session.implementation.summary) {
+    lines.push(
+      '',
+      '_No parity report yet._ Run the prompt above, capture side-by-side screenshots, and ingest JSON.'
+    );
+  }
+  return lines.join('\n');
+}
+
 function manualQaPending(session) {
   const manual = session.testing?.manual_qa || {};
   const manualCases =
@@ -341,7 +547,7 @@ export function resolveTestCaseContext(session, resolved = null) {
 // What the user was actually shown, so a confirmation can be checked against it.
 export function testCaseSignature(cases = {}) {
   const ids = [];
-  for (const key of ['unit', 'e2e', 'manual', 'extra']) {
+  for (const key of ['unit', 'e2e', 'manual', 'extra', 'regression']) {
     for (const item of cases?.[key] || []) {
       ids.push(typeof item === 'string' ? item : item?.id || item?.scenarioId || '');
     }
@@ -357,8 +563,29 @@ export function presentedTestCaseSignature(run) {
   const dest = artifactPath(run.artifacts_dir, 'test-cases');
   if (!fs.existsSync(dest)) return null;
   const text = fs.readFileSync(dest, 'utf8');
-  const ids = [...text.matchAll(/^- \*\*ID:\*\* (.+)$/gm)].map((m) => m[1].trim());
+  const ids = [
+    ...text.matchAll(/^\| (AC[^|]+?) \|/gm),
+    ...text.matchAll(/^\| (REG-[^|]+?) \|/gm),
+    ...text.matchAll(/^- \*\*ID:\*\* (.+)$/gm),
+  ]
+    .map((m) => m[1].trim())
+    .filter(Boolean);
   return ids.filter(Boolean).sort().join('|');
+}
+
+function regressionCasesFromPlan(run) {
+  const planPath = artifactPath(run.artifacts_dir, 'verification-plan');
+  if (!fs.existsSync(planPath)) return [];
+  const planText = fs.readFileSync(planPath, 'utf8');
+  return parseScenariosFromPlan(planText)
+    .filter((s) => s.type === 'regression' || /^REG-/i.test(s.scenarioId || s.description || ''))
+    .map((s, i) =>
+      toStructuredCase(
+        s.description || s.scenarioId,
+        'regression',
+        s.scenarioId || `REG-${String(i + 1).padStart(3, '0')}`
+      )
+    );
 }
 
 export function collectTestCases(run, resolved, intake = {}) {
@@ -408,7 +635,8 @@ export function collectTestCases(run, resolved, intake = {}) {
       toStructuredCase('AC-error: Error/failure states surface a recoverable message.', 'unit', 'AC-ERROR')
     );
   }
-  return { unit, e2e, manual, extra };
+  const regression = regressionCasesFromPlan(run);
+  return { unit, e2e, manual, extra, regression };
 }
 
 // Cases that actually come from the feature's acceptance criteria, excluding the three
@@ -417,32 +645,109 @@ export function countAcDerivedCases(cases = {}) {
   return (cases?.unit || []).length + (cases?.e2e || []).length + (cases?.manual || []).length;
 }
 
-export function formatTestCasesCopy(cases = {}) {
-  const lines = ['## Test cases (copy-pasteable)', ''];
-  const section = (title, items) => {
-    lines.push(`### ${title}`, '');
-    if (!items?.length) {
-      lines.push('_None for this strategy._', '');
+function inputActionFromCase(item) {
+  const steps = (item.steps || []).filter(Boolean);
+  if (steps.length) return steps.join(' → ');
+  return item.description || '—';
+}
+
+function categorizeTestCases(cases = {}) {
+  const happy = [];
+  const edge = [];
+  const regression = [...(cases.regression || [])];
+
+  const push = (raw, inferredType) => {
+    const item = toStructuredCase(raw, inferredType);
+    const desc = (item.description || '').toLowerCase();
+  if (/^REG-/i.test(item.id) || item.type === 'regression') {
+      regression.push(item);
       return;
     }
-    for (const raw of items) {
-      const inferredType = raw?.type
-        || (title.toLowerCase().includes('e2e') ? 'e2e' : title.toLowerCase().includes('manual') ? 'manual' : 'unit');
-      const item = toStructuredCase(raw, inferredType);
-      lines.push(`#### ${item.id}`);
-      lines.push(`- **ID:** ${item.id}`);
-      lines.push(`- **Type:** ${item.type}`);
-      lines.push(`- **Preconditions:** ${item.preconditions}`);
-      lines.push('- **Steps:**');
-      (item.steps || []).forEach((step, index) => lines.push(`  ${index + 1}. ${step}`));
-      lines.push(`- **Expected result:** ${item.expected}`);
-      lines.push('');
+    if (
+      /negative|edge|error|boundary|empty|invalid|unauthorized|loading|permission|figma states/i.test(desc) ||
+      /^AC-(PERMISSIONS|LOADING|ERROR)/i.test(item.id) ||
+      /negative|edge|error/i.test(desc)
+    ) {
+      edge.push({ ...item, whyItMatters: item.expected || desc });
+      return;
     }
+    happy.push(item);
   };
-  section('Unit', cases.unit);
-  section('E2E', cases.e2e);
-  section('Manual QA', cases.manual);
-  section('Additional coverage (permissions, loading/empty, errors)', cases.extra);
+
+  for (const u of cases.unit || []) push(u, 'unit');
+  for (const e of cases.e2e || []) push(e, 'e2e');
+  for (const m of cases.manual || []) push(m, 'manual');
+  for (const x of cases.extra || []) push(x, 'unit');
+
+  return { happy, edge, regression };
+}
+
+function renderCaseTable(title, headers, rows) {
+  const lines = [`### ${title}`, '', `| ${headers.join(' | ')} |`, `| ${headers.map(() => '---').join(' | ')} |`];
+  if (!rows.length) {
+    lines.push(`| — | _None for this feature._ | — | — |`);
+    if (headers.length > 4) lines[lines.length - 1] += ` | — |`;
+  } else {
+    for (const row of rows) {
+      lines.push(`| ${row.join(' | ')} |`);
+    }
+  }
+  lines.push('');
+  return lines;
+}
+
+export function formatTestCasesCopy(cases = {}) {
+  const { happy, edge, regression } = categorizeTestCases(cases);
+  const esc = (v) => String(v || '—').replace(/\|/g, '\\|').replace(/\n/g, ' ');
+
+  const lines = [
+    '## Test cases (copy-pasteable)',
+    '',
+    '_Generated from the feature contract and verification plan for this run — not invented defaults._',
+    '',
+  ];
+
+  lines.push(
+    ...renderCaseTable(
+      'Happy Flow',
+      ['ID', 'Scenario', 'Input / Action', 'Expected Result'],
+      happy.map((item) => [
+        esc(item.id),
+        esc(item.description),
+        esc(inputActionFromCase(item)),
+        esc(item.expected),
+      ])
+    )
+  );
+
+  lines.push(
+    ...renderCaseTable(
+      'Edge Cases',
+      ['ID', 'Scenario', 'Input / Action', 'Expected Result', 'Why it matters'],
+      edge.map((item) => [
+        esc(item.id),
+        esc(item.description),
+        esc(inputActionFromCase(item)),
+        esc(item.expected),
+        esc(item.whyItMatters || item.expected),
+      ])
+    )
+  );
+
+  lines.push(
+    ...renderCaseTable(
+      'Regression Cases',
+      ['ID', 'Scenario', 'Input / Action', 'Expected Result', 'Prior behavior protected'],
+      regression.map((item) => [
+        esc(item.id),
+        esc(item.description),
+        esc(inputActionFromCase(item)),
+        esc(item.expected),
+        esc(item.priorBehavior || item.description),
+      ])
+    )
+  );
+
   return lines.join('\n').trim();
 }
 
@@ -450,7 +755,7 @@ export function formatTestCasesCopy(cases = {}) {
 export const TEST_CASE_INLINE_LIMIT = 15;
 
 export function countTestCases(cases = {}) {
-  const groups = ['unit', 'e2e', 'manual', 'extra'];
+  const groups = ['unit', 'e2e', 'manual', 'extra', 'regression'];
   const counts = {};
   let total = 0;
   for (const group of groups) {
@@ -521,7 +826,9 @@ export function formatTestCasesSummary(cases = {}, { artifactPath: filePath = nu
   return lines.join('\n');
 }
 
-export function evaluateFeatureStage(run, resolved = null) {
+export function evaluateFeatureStage(run, resolved = null, ctx = {}) {
+  const root = ctx.root || '';
+  const state = ctx.state || {};
   const session = initFeatureSession(run);
   if (resolved) {
     session.testing.e2e = {
@@ -570,6 +877,20 @@ export function evaluateFeatureStage(run, resolved = null) {
 
   if (run.current_phase === 'implement' && run.implementation_entered_at) {
     session.implementation.authorized = true;
+    if (root) syncFigmaParitySession(root, state, run, session);
+    if (session.implementation.summary && figmaParityPending(session)) {
+      session.stage = FEATURE_STAGES.FIGMA_PARITY;
+      session.awaiting = AWAITING.USER;
+      session.awaiting_kind = 'figma_parity';
+      return session;
+    }
+    if (root) syncStaticAnalysisSession(root, state, run, session);
+    if (session.implementation.summary && staticAnalysisPending(session)) {
+      session.stage = FEATURE_STAGES.STATIC_ANALYSIS;
+      session.awaiting = AWAITING.USER;
+      session.awaiting_kind = 'static_analysis';
+      return session;
+    }
     if (manualQaPending(session)) {
       session.stage = FEATURE_STAGES.MANUAL_QA;
       session.awaiting = AWAITING.USER;
@@ -694,7 +1015,7 @@ export function buildFeatureTurn(root, state, resolved = null) {
       message: 'No active feature run.',
     };
   }
-  const session = evaluateFeatureStage(run, resolved);
+  const session = evaluateFeatureStage(run, resolved, { root, state });
   if (session.stage === FEATURE_STAGES.TEST_CASES) {
     const listingContext = resolveTestCaseContext(session, resolved);
     if (listingContext) {
@@ -806,6 +1127,16 @@ export function buildFeatureTurn(root, state, resolved = null) {
     ].join('\n');
     agent_instructions.push(
       'Implement only now. Create automated tests. After tests exist on disk and have been executed, submit evidence with `eos feature continue --implemented --summary "..." --tests-created "path/to/test"`. Do not claim a test passed unless it was executed. Do not treat this as workflow completion.'
+    );
+  } else if (session.stage === FEATURE_STAGES.FIGMA_PARITY) {
+    message = renderFigmaParityMessage(root, state, run, session);
+    agent_instructions.push(
+      'Run the Figma parity prompt in this chat. Use MCP Figma when configured, else the Figma link with node-id. Ingest JSON via `eos intel figma-parity --from-json`. Only `eos feature continue --confirm figma-parity` when every component is Matched=Y with screenshots.'
+    );
+  } else if (session.stage === FEATURE_STAGES.STATIC_ANALYSIS) {
+    message = renderStaticAnalysisMessage(root, state, run, session);
+    agent_instructions.push(
+      'Run `eos intel static-analysis --run`. Fix all errors. For each warning, record fix or accept with reason. Then `eos feature continue --confirm static-analysis`. Do not add global suppressions to pass the gate.'
     );
   } else if (session.stage === FEATURE_STAGES.MANUAL_QA) {
     message = renderManualQaMessage(session);
@@ -1329,7 +1660,7 @@ function persistCompletion(root, state, snapshot) {
 
 export function applyContinueInput(run, input = {}, helpers = {}) {
   const session = initFeatureSession(run);
-  const { recordTestCapabilityDecision = () => {} } = helpers;
+  const { recordTestCapabilityDecision = () => {}, root = '', state = {} } = helpers;
   const answer = input.answer != null ? String(input.answer) : '';
   const confirm = input.confirm || null;
   const decisionId = input.decisionId || input.question || null;
@@ -1375,7 +1706,7 @@ export function applyContinueInput(run, input = {}, helpers = {}) {
     if (!session.testing.strategy) {
       return { ok: false, error: 'Cannot confirm test cases until testing strategy is confirmed.' };
     }
-    const generated = collectTestCases(run, { strategy: session.testing.strategy }, {});
+    const generated = collectTestCases(run, { strategy: session.testing.strategy }, state.feature_intake || {});
     const generatedSignature = testCaseSignature(generated);
     // The three generic extras (permissions / loading-empty / error) are always produced,
     // so they must not be counted as evidence that the suite covers the feature. A suite
@@ -1411,9 +1742,95 @@ export function applyContinueInput(run, input = {}, helpers = {}) {
     return { ok: true, action: 'confirm_test_cases' };
   }
 
+  if (confirm === 'figma-parity' || (session.awaiting_kind === 'figma_parity' && isAffirmative(answer))) {
+    if (run.current_phase !== 'implement') {
+      return { ok: false, error: 'Figma parity is confirmed during implement, before manual QA and verification.' };
+    }
+    if (isNegative(answer)) {
+      return { ok: false, error: 'Figma parity was not confirmed.' };
+    }
+    syncFigmaParitySession(root, state, run, session);
+    const gate = figmaParityGateSatisfied(root, state, run, session, { forConfirm: true });
+    if (!gate.ok && !gate.skipped) {
+      return { ok: false, error: gate.reason || 'Figma parity gate not satisfied.' };
+    }
+    const report = loadParityReport(run);
+    if (!report?.all_matched) {
+      return {
+        ok: false,
+        error: 'Cannot confirm Figma parity — at least one component is unmatched or unresolved.',
+      };
+    }
+    session.figma_parity.confirmed = true;
+    session.figma_parity.confirmed_at = nowIso();
+    session.figma_parity.status = 'confirmed';
+    session.figma_parity.all_matched = true;
+    session.figma_parity.stale = false;
+    recordConversation(session, { role: 'user', kind: 'confirm_figma_parity', text: answer || confirm });
+    return { ok: true, action: 'confirm_figma_parity' };
+  }
+
+  if (
+    confirm === 'static-analysis' ||
+    (session.awaiting_kind === 'static_analysis' && isAffirmative(answer))
+  ) {
+    if (run.current_phase !== 'implement') {
+      return { ok: false, error: 'Static analysis is confirmed during implement, before manual QA and verification.' };
+    }
+    if (isNegative(answer)) {
+      return { ok: false, error: 'Static analysis was not confirmed.' };
+    }
+    if (figmaParityPending(session)) {
+      return { ok: false, error: 'Complete Figma parity before static analysis confirmation.' };
+    }
+    syncStaticAnalysisSession(root, state, run, session);
+    const report = loadStaticAnalysisReport(root, run);
+    const gate = staticAnalysisGateReady(report, session);
+    if (!gate.ok) {
+      return { ok: false, error: gate.reason || 'Static analysis gate not satisfied.' };
+    }
+    session.static_analysis.confirmed = true;
+    session.static_analysis.confirmed_at = nowIso();
+    session.static_analysis.status = 'confirmed';
+    session.static_analysis.stale = false;
+    markArtifactStatus(artifactPath(run.artifacts_dir, 'static-analysis-report'), 'complete');
+    recordConversation(session, { role: 'user', kind: 'confirm_static_analysis', text: answer || confirm });
+    return { ok: true, action: 'confirm_static_analysis' };
+  }
+
+  if (input.staticWarningId) {
+    const action = (input.staticWarningAction || optionId || '').toLowerCase();
+    if (!['fix', 'accept'].includes(action)) {
+      return { ok: false, error: 'Static warning decision requires --static-action fix or accept.' };
+    }
+    if (action === 'accept' && !String(input.staticWarningReason || answer || '').trim()) {
+      return { ok: false, error: 'Accepting a warning requires --static-reason.' };
+    }
+    session.static_analysis.warning_decisions = session.static_analysis.warning_decisions || {};
+    session.static_analysis.warning_decisions[input.staticWarningId] = {
+      action,
+      reason: action === 'accept' ? String(input.staticWarningReason || answer || '').trim() : '',
+      at: nowIso(),
+    };
+    session.static_analysis.confirmed = false;
+    syncStaticAnalysisSession(root, state, run, session);
+    recordConversation(session, {
+      role: 'user',
+      kind: 'static_warning_decision',
+      text: `${input.staticWarningId}:${action}`,
+    });
+    return { ok: true, action: 'static_warning_decision' };
+  }
+
   if (confirm === 'manual-qa' || (session.awaiting_kind === 'manual_qa' && isAffirmative(answer))) {
     if (run.current_phase !== 'implement') {
       return { ok: false, error: 'Manual QA is recorded during the implement phase, before verification.' };
+    }
+    if (figmaParityPending(session)) {
+      return { ok: false, error: 'Complete Figma parity before manual QA.' };
+    }
+    if (staticAnalysisPending(session)) {
+      return { ok: false, error: 'Complete static analysis before manual QA.' };
     }
     if (isNegative(answer)) {
       return { ok: false, error: 'Manual QA was not confirmed.' };
@@ -2003,7 +2420,14 @@ export function recordImplementationAndVerify(root, state, { summary = '', tests
 
   const validated = validateImplementationTestFiles(root, run, testsCreated);
   const caps = state.capabilities || detectCapabilities(root);
-  const testCaps = state.test_capabilities || detectTestCapabilities(root, caps);
+  const contractPath = artifactPath(run.artifacts_dir, 'feature-contract');
+  const contractText = fs.existsSync(contractPath) ? fs.readFileSync(contractPath, 'utf8') : '';
+  const testCaps =
+    state.test_capabilities ||
+    detectTestCapabilities(root, caps, { contractText, intake: state.feature_intake || {} });
+  if (testCaps.generationPath) {
+    console.error(`Test generation path: ${testCaps.generationPath.path} — ${testCaps.generationPath.reason}`);
+  }
   const results = runEngineeringChecks(root, caps, testCaps, { strategy: session.testing.strategy }).map((r) => ({
     ...r,
     executed: true,
@@ -2015,6 +2439,27 @@ export function recordImplementationAndVerify(root, state, { summary = '', tests
   session.testing.e2e.executed = Boolean(
     session.testing.e2e.available && execution.e2eExecuted
   );
+  const fingerprint = computeUiImplementationFingerprint(root, run, session);
+  if (
+    session.figma_parity?.implementation_fingerprint &&
+    session.figma_parity.implementation_fingerprint !== fingerprint
+  ) {
+    session.figma_parity.stale = true;
+    session.figma_parity.confirmed = false;
+    session.figma_parity.status = 'stale';
+  }
+  if (
+    session.static_analysis?.implementation_fingerprint &&
+    session.static_analysis.implementation_fingerprint !== fingerprint
+  ) {
+    session.static_analysis.stale = true;
+    session.static_analysis.confirmed = false;
+    session.static_analysis.status = 'stale';
+  }
+  session.figma_parity.implementation_fingerprint = fingerprint;
+  session.static_analysis.implementation_fingerprint = fingerprint;
+  syncFigmaParitySession(root, state, run, session);
+  syncStaticAnalysisSession(root, state, run, session);
 
   const issues = [...validated.issues, ...execution.issues];
   session.implementation.blocked_reasons = issues;
@@ -2267,8 +2712,9 @@ export function recordRegressionEvidence(root, state) {
   return { ok: issues.length === 0, issues, results, caseResults };
 }
 
-export function canLeaveImplementForVerify(run) {
+export function canLeaveImplementForVerify(run, { root = '', state = {} } = {}) {
   const session = initFeatureSession(run);
+  if (root) syncFigmaParitySession(root, state, run, session);
   if (run.current_phase !== 'implement' || !run.implementation_entered_at) {
     return { ok: false, reason: 'Implement phase has not been entered authoritatively.' };
   }
@@ -2277,6 +2723,12 @@ export function canLeaveImplementForVerify(run) {
   }
   if ((session.implementation.blocked_reasons || []).length) {
     return { ok: false, reason: session.implementation.blocked_reasons.join(' ') };
+  }
+  if (figmaParityPending(session)) {
+    return { ok: false, reason: 'required Figma parity pending' };
+  }
+  if (staticAnalysisPending(session)) {
+    return { ok: false, reason: 'required static analysis pending' };
   }
   if (manualQaPending(session)) {
     return { ok: false, reason: 'required manual QA pending' };
@@ -2313,7 +2765,18 @@ export function canLeaveImplementForVerify(run) {
 export function continueAfterImplementationGates(root, home, state) {
   const run = state.active_run;
   const session = initFeatureSession(run);
-  evaluateFeatureStage(run);
+  evaluateFeatureStage(run, null, { root, state });
+  if (figmaParityPending(session)) {
+    return { ok: true, pending: 'figma_parity', reason: 'required Figma parity pending', phase: run.current_phase };
+  }
+  if (staticAnalysisPending(session)) {
+    return {
+      ok: true,
+      pending: 'static_analysis',
+      reason: 'required static analysis pending',
+      phase: run.current_phase,
+    };
+  }
   if (manualQaPending(session)) {
     return { ok: true, pending: 'manual_qa', reason: 'required manual QA pending', phase: run.current_phase };
   }
@@ -2429,7 +2892,7 @@ export function ensureImplementationReviewNotes(root, run) {
 
 export function advanceImplementToVerify(root, home, state) {
   const run = state.active_run;
-  const check = canLeaveImplementForVerify(run);
+  const check = canLeaveImplementForVerify(run, { root, state });
   if (!check.ok) return check;
   reapplyAnsweredClarificationsToContract(run);
   ensureImplementationReviewNotes(root, run);

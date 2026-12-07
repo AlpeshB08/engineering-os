@@ -25,6 +25,12 @@ eos feature continue --answer "<user reply>"
 eos feature continue --confirm testing-strategy
 eos feature continue --confirm test-cases
 eos feature continue --implemented --summary "..." --tests-created "..."
+eos intel figma-parity --from-json <parity.json>   # UI features only — after implement
+eos feature continue --confirm figma-parity
+eos intel static-analysis --run                       # after figma parity (all features with package.json)
+eos feature continue --static-warning <id> --static-action fix|accept [--static-reason "..."]
+eos feature continue --confirm static-analysis
+eos feature continue --confirm manual-qa
 eos feature continue --confirm regression
 eos feature continue --confirm review
 eos feature continue --confirm delivery
@@ -36,8 +42,39 @@ Jira is not required. Figma-only and task-description intake are valid; the engi
 
 After successful delivery and cleanup, `/feature` renders a durable completion report (implementation, tests, regression, verification, review, delivery, cleanup). It does not finish with “No active feature run.”
 
-Lifecycle: intake → clarification → testing strategy → test cases → implement → regression → verify → review → deliver.
+Lifecycle: intake → clarification → testing strategy → test cases → implement → **Figma parity (UI)** → **static analysis** → manual QA → regression → verify → review → deliver.
 
+### Figma parity (UI features — mandatory)
+
+**Placement:** After `eos feature continue --implemented` succeeds and **before** manual QA, regression, or verify.
+
+1. **Detect source** — Figma MCP (`.cursor/mcp.json` + figma server) and/or Figma URL with `node-id` from intake/Jira/discovery.
+2. **Resolve nodes** — Every in-scope component must map to a Figma node id (from discovery `components[]` + feature impact). Unresolved → STOP; list names (no guessing).
+3. **Compare** — Layout/spacing, typography, colors/tokens, sizing, states, icons, copy (per component).
+4. **Report** — Stable markdown table in `figma-parity-report.md` + JSON ingest via `eos intel figma-parity --from-json`.
+5. **Gate** — Any `Matched = N` or missing node blocks `eos feature continue --confirm figma-parity`. Re-run after UI file changes (fingerprint invalidates prior pass).
+
+**Source behavior**
+
+| Inputs | Behavior |
+|--------|----------|
+| MCP only | Use MCP for specs/screenshots; node ids from discovery/impact must still be explicit |
+| Link only | Use URL + `node-id`; agent/MCP optional for screenshots |
+| Both | MCP primary; link is frame-of-record |
+| Neither | Block with message — developer must supply link or enable MCP |
+
+Reproducible agent instructions are emitted on the `figma_parity` turn (`FIGMA_PARITY_AGENT_PROMPT` in engine).
+
+### Static analysis (mandatory when `package.json` exists)
+
+**Placement:** After Figma parity (or immediately after implement for non-UI) and **before** manual QA, regression, or verify.
+
+1. **Detect** — lint (ESLint/Biome script or config), `biome check`, TypeScript (`typecheck` / `tsc --noEmit`), format (`format:check` / Prettier / Biome), `check:*` / `deps:check` / repo `validate` scripts. Uses lockfile package manager (npm/pnpm/yarn/bun). Missing scripts → explicit **SKIPPED** row (not silent).
+2. **Run** — `eos intel static-analysis --run` (prefers project scripts). Captures stdout/stderr; parses file, line, rule, severity where possible.
+3. **Gate** — any check **FAIL** or error finding blocks confirm. **WARN** findings need per-id decision: `fix` or `accept` with `--static-reason`.
+4. **Re-run** — UI/impl fingerprint change invalidates prior confirm (same as Figma parity).
+
+Report artifact: `static-analysis-report.md` (summary table + failures + warning IDs).
 
 ## Key artifacts
 

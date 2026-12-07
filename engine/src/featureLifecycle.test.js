@@ -151,7 +151,7 @@ test('buildFeatureTurn asks one prioritized question at a time', async () => {
   assert.equal(turn.remaining_question_count, 2);
 });
 
-test('formatTestCasesCopy includes ID, type, preconditions, steps, and expected result', async () => {
+test('formatTestCasesCopy renders Happy Flow, Edge Cases, and Regression markdown tables', async () => {
   const { formatTestCasesCopy } = await import('./featureLifecycle.js');
   const rendered = formatTestCasesCopy({
     unit: [
@@ -165,11 +165,12 @@ test('formatTestCasesCopy includes ID, type, preconditions, steps, and expected 
       },
     ],
   });
-  assert.match(rendered, /\*\*ID:\*\* AC1-T01/);
-  assert.match(rendered, /\*\*Type:\*\* unit/);
-  assert.match(rendered, /\*\*Preconditions:\*\*/);
-  assert.match(rendered, /\*\*Steps:\*\*/);
-  assert.match(rendered, /\*\*Expected result:\*\*/);
+  assert.match(rendered, /### Happy Flow/);
+  assert.match(rendered, /### Edge Cases/);
+  assert.match(rendered, /### Regression Cases/);
+  assert.match(rendered, /\| ID \| Scenario \| Input \/ Action \| Expected Result \|/);
+  assert.match(rendered, /\| AC1-T01 \|/);
+  assert.match(rendered, /Why it matters/);
 });
 
 test('buildFeatureTurn renders the completion report after cleanup instead of no active run', async () => {

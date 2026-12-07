@@ -79,3 +79,27 @@ test('readContextFlag reads intake text from a file, keeping it out of shell quo
 
   assert.throws(() => readContextFlag(root, { contextFile: 'missing.md' }), /not found/);
 });
+
+test('cmdFeatureContinue returns completion turn when run finished and no mutation input', async () => {
+  const { cmdFeatureContinue } = await import('./feature.js');
+  const { eosDir, frameworkHome } = await import('./paths.js');
+  const { saveState } = await import('./state.js');
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eos-fcont-'));
+  fs.mkdirSync(eosDir(root), { recursive: true });
+  const completion = {
+    run_id: 'feature-development-done',
+    implementation: { summary: 'done', files_changed: [] },
+    cleanup: { status: 'completed', removed: [], preserved: [], errors: [] },
+  };
+  saveState(root, { active_run: null, last_completion: completion });
+  const home = frameworkHome();
+  const result = await cmdFeatureContinue(root, home, {});
+  assert.equal(result.ok, true);
+  assert.equal(result.action, 'complete');
+  assert.match(result.turn.message, /Feature completion report|delivered/i);
+  await assert.rejects(
+    () => cmdFeatureContinue(root, home, { confirm: 'delivery' }),
+    /No active run/
+  );
+});

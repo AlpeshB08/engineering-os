@@ -122,3 +122,19 @@ test('validateConsumerState rejects malformed decisions and orchestration', () =
   assert.ok(result.errors.some((error) => /at least two choices/.test(error)));
   assert.ok(result.errors.some((error) => /blockers\.0 invalid/.test(error)));
 });
+
+test('validateConsumerState allows free_text clarifications without choice options', () => {
+  const state = runtimeState();
+  state.active_run.workflow_decisions['clarification:figma:example'] = {
+    id: 'clarification:figma:example',
+    category: 'clarification',
+    status: 'pending',
+    question: 'What is the drawer title?',
+    impact: 'Scope',
+    answerType: 'free_text',
+    options: [],
+    required: true,
+  };
+  const result = validateConsumerState(state);
+  assert.equal(result.ok, true, result.errors.join('; '));
+});

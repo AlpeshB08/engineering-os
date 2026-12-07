@@ -60,3 +60,16 @@ test('adapters never instruct the agent to run build/test tooling directly', () 
     assert.match(content, /--implemented/, `${rel} must point at the EOS test-execution path`);
   }
 });
+
+test('generic adapter distinguishes engine-only enforcement from Cursor hard hooks', () => {
+  const content = read('adapters/generic/ENGINEERING_OS.md');
+  assert.match(content, /engine-only/i);
+  assert.match(content, /do not claim hard mutation blocking/i);
+  assert.doesNotMatch(content, /Adapters must install fail-closed hooks/);
+});
+
+test('copilot adapter does not claim universal hard-hook enforcement', () => {
+  const content = read('adapters/copilot/.github/copilot-instructions.md');
+  assert.match(content, /engine-only/i);
+  assert.match(content, /eos guard capabilities/i);
+});

@@ -15,4 +15,4 @@ Read `ENGINEERING_OS.md` for the full operating manual.
 
 Use Engineering OS intelligence commands (`eos intel`, `eos context`, `eos knowledge`) during discovery and planning. Prefer Project DNA and context packs over repository-wide speculation.
 
-**Mutation guard:** when `.engineering-os/state.json` exists, application file changes require `eos guard implementation` authorization (`implementation_permitted: true`). Install fail-closed hooks from the Cursor adapter when your host supports them.
+**Mutation guard:** when `.engineering-os/state.json` exists, application file changes require `eos guard implementation` authorization (`implementation_permitted: true`). This Copilot adapter is **engine-only** — workflow gates and agent discipline enforce the rules. Only install fail-closed hooks from the Cursor adapter if your host supports them; do not claim hard tool blocking without a verified hook pack (`eos guard capabilities --json`).

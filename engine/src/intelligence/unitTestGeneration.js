@@ -26,6 +26,20 @@ function preferredExtension(root, sourceFile = '') {
   return pkg.type === 'module' ? 'js' : 'cjs';
 }
 
+function resolveTargetPath({ scenario, convention, sourceFile, extension, targetPath }) {
+  if (targetPath) return targetPath;
+  const slug = scenario.scenarioId.toLowerCase();
+  const dir = convention?.preferredDir || '__tests__';
+  const ext = convention?.extension || extension;
+  const pattern = convention?.namingPattern || '{slug}.test.{ext}';
+  const fileName = pattern.replace('{slug}', slug).replace('{ext}', ext);
+  if (sourceFile && convention?.style === 'co_located') {
+    const sibling = path.dirname(sourceFile);
+    return path.join(sibling, fileName).split(path.sep).join('/');
+  }
+  return path.join(dir, fileName).split(path.sep).join('/');
+}
+
 export function generateUnitTestFromScenario({
   root = '',
   scenario = {},
@@ -38,9 +52,8 @@ export function generateUnitTestFromScenario({
   }
   const framework = detectFramework(root, testCapabilities);
   const extension = preferredExtension(root, sourceFile);
-  const file =
-    targetPath ||
-    `tests/unit/${scenario.scenarioId.toLowerCase()}.test.${extension}`;
+  const convention = testCapabilities.unit?.fileConvention;
+  const file = resolveTargetPath({ scenario, convention, sourceFile, extension, targetPath });
   const testName = `${scenario.scenarioId}: ${String(scenario.description || '').trim()}`;
   const escapedName = testName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   const importLine =
@@ -62,7 +75,9 @@ export function generateUnitTestFromScenario({
     testName,
     scenarioId: scenario.scenarioId.toUpperCase(),
     sourceFile: sourceFile || null,
-    content: `// ${scenario.scenarioId}: ${scenario.description || ''}\n${importLine}${importLine ? '\n\n' : ''}${todo}\n`,
+    configPath: (testCapabilities.unit?.configPaths || []).join(', ') || null,
+    convention,
+    content: `// ${scenario.scenarioId}: ${scenario.description || ''}\n// Config: ${(testCapabilities.unit?.configPaths || []).join(', ') || 'inferred'}\n${importLine}${importLine ? '\n\n' : ''}${todo}\n`,
     implementationStatus: 'pending',
   };
 }

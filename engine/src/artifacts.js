@@ -25,6 +25,8 @@ const ARTIFACT_TEMPLATE_MAP = {
   'feature-impact': 'feature-impact.md',
   'reuse-analysis': 'reuse-analysis.md',
   'context-package': 'context-package.md',
+  'figma-parity-report': 'figma-parity-report.md',
+  'static-analysis-report': 'static-analysis-report.md',
 };
 
 const COMPLETE_STATUSES = new Set([
@@ -263,6 +265,9 @@ export function artifactLooksComplete(artifactsDir, artifactId, eosRoot, ctx = n
   }
   if (artifactId === 'context-package') {
     return content.includes('Pack path:') || COMPLETE_STATUSES.has(readArtifactStatus(content) || '');
+  }
+  if (artifactId === 'figma-parity-report') {
+    return /\*\*All matched:\*\* yes/i.test(content);
   }
   const status = readArtifactStatus(content);
   if (!status) {

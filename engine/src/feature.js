@@ -121,6 +121,12 @@ import {
   loadWorkflow,
 } from './workflow.js';
 import { extractAcceptanceCriteria } from './intelligence/verificationMatrix.js';
+import { ingestFigmaParityFromJson } from './integrations/figmaParity.js';
+import {
+  persistStaticAnalysisRun,
+  runStaticAnalysisChecks,
+} from './integrations/staticAnalysisGate.js';
+import { syncStaticAnalysisSession } from './featureLifecycle.js';
 
 function printFeatureTurn(root, state, resolved = null, { json = false } = {}) {
   const run = state.active_run;
@@ -137,7 +143,24 @@ function printFeatureTurn(root, state, resolved = null, { json = false } = {}) {
 export async function cmdFeatureContinue(root, home, flags = {}) {
   const state = requireState(root);
   const run = state.active_run;
-  if (!run) throw new Error('No active run.');
+  if (!run) {
+    const hasMutationInput = Boolean(
+      flags.answer ||
+        flags.confirm ||
+        flags.decision ||
+        flags.question ||
+        flags.option ||
+        flags.implemented
+    );
+    const turn = printFeatureTurn(root, state, null, { json: Boolean(flags.json) });
+    if (state.last_completion && !hasMutationInput) {
+      return { ok: true, action: 'complete', turn };
+    }
+    if (hasMutationInput) {
+      throw new Error('No active run.');
+    }
+    return { ok: false, error: 'No active run.', turn };
+  }
   initFeatureSession(run);
 
   const applied = applyContinueInput(
@@ -150,8 +173,11 @@ export async function cmdFeatureContinue(root, home, flags = {}) {
       implemented: Boolean(flags.implemented),
       force: Boolean(flags.force),
       source: flags.source || 'user',
+      staticWarningId: flags.staticWarning,
+      staticWarningAction: flags.staticAction,
+      staticWarningReason: flags.staticReason,
     },
-    { recordTestCapabilityDecision }
+    { recordTestCapabilityDecision, root, state }
   );
   if (!applied.ok) {
     console.error(applied.error);
@@ -187,7 +213,9 @@ export async function cmdFeatureContinue(root, home, flags = {}) {
     if (
       !advanced.ok &&
       advanced.reason !== 'required regression pending' &&
-      advanced.reason !== 'required manual QA pending'
+      advanced.reason !== 'required manual QA pending' &&
+      advanced.reason !== 'required Figma parity pending' &&
+      advanced.reason !== 'required static analysis pending'
     ) {
       console.error(advanced.reason || advanced.error || 'Could not enter verify.');
       process.exitCode = 1;
@@ -195,11 +223,32 @@ export async function cmdFeatureContinue(root, home, flags = {}) {
     saveState(root, state);
     const turn = printFeatureTurn(root, state, context.resolved, { json: Boolean(flags.json) });
     return {
-      ok: advanced.ok || advanced.reason === 'required regression pending' || advanced.reason === 'required manual QA pending',
+      ok:
+        advanced.ok ||
+        advanced.reason === 'required regression pending' ||
+        advanced.reason === 'required manual QA pending' ||
+        advanced.reason === 'required Figma parity pending' ||
+        advanced.reason === 'required static analysis pending',
       action: 'implemented',
       turn,
       advanced,
     };
+  }
+
+  if (applied.action === 'confirm_figma_parity') {
+    saveState(root, state);
+    const context = buildWorkflowDecisionContext(root, state, run);
+    evaluateFeatureStage(run, context.resolved, { root, state });
+    const turn = printFeatureTurn(root, state, context.resolved, { json: Boolean(flags.json) });
+    return { ok: true, action: applied.action, turn };
+  }
+
+  if (applied.action === 'confirm_static_analysis' || applied.action === 'static_warning_decision') {
+    saveState(root, state);
+    const context = buildWorkflowDecisionContext(root, state, run);
+    evaluateFeatureStage(run, context.resolved, { root, state });
+    const turn = printFeatureTurn(root, state, context.resolved, { json: Boolean(flags.json) });
+    return { ok: true, action: applied.action, turn };
   }
 
   if (applied.action === 'confirm_manual_qa') {
@@ -505,13 +554,17 @@ function stepTestCapability(root, state, run) {
   if (hasDiscoveryBlockers(run)) return { ok: false, reason: 'blocked' };
 
   const caps = state.capabilities || detectCapabilities(root);
-  const testCapabilities = state.test_capabilities || detectTestCapabilities(root, caps);
-  state.test_capabilities = testCapabilities;
-
   const planPath = artifactPath(run.artifacts_dir, 'verification-plan');
-  const planContent = fs.readFileSync(planPath, 'utf8');
   const contract = fs.readFileSync(artifactPath(run.artifacts_dir, 'feature-contract'), 'utf8');
   const intake = state.feature_intake || {};
+  const testCapabilities =
+    state.test_capabilities || detectTestCapabilities(root, caps, { contractText: contract, intake });
+  state.test_capabilities = testCapabilities;
+  if (testCapabilities.detectionReport) {
+    console.error(testCapabilities.detectionReport);
+  }
+
+  const planContent = fs.readFileSync(planPath, 'utf8');
   const baseStrategy = decideTestStrategy({
     contractText: contract,
     impactText: fs.readFileSync(artifactPath(run.artifacts_dir, 'feature-impact'), 'utf8'),
@@ -942,6 +995,51 @@ export async function cmdIntelJira(root, home, positional, flags = {}) {
     return { ok: false, reason: 'no_config', key };
   }
   throw new Error(`Jira fetch failed: ${fetched.reason}`);
+}
+
+export function cmdIntelStaticAnalysis(root, flags = {}) {
+  const state = requireState(root);
+  const run = state.active_run;
+  if (!run) throw new Error('No active feature run.');
+  if (!flags.run) {
+    console.log('Usage: eos intel static-analysis --run');
+    return { ok: false };
+  }
+  const caps = state.capabilities || detectCapabilities(root);
+  const report = runStaticAnalysisChecks(root, caps);
+  persistStaticAnalysisRun(root, run, report);
+  initFeatureSession(run);
+  syncStaticAnalysisSession(root, state, run, run.feature_session);
+  run.feature_session.static_analysis.confirmed = false;
+  saveState(root, state);
+  console.log(
+    `Static analysis complete: errors=${report.summary.totalErrors} warnings=${report.summary.totalWarnings}`
+  );
+  if (report.summary.totalErrors > 0) process.exitCode = 1;
+  return { ok: report.summary.totalErrors === 0, report };
+}
+
+export function cmdIntelFigmaParity(root, flags = {}, positional = []) {
+  const state = requireState(root);
+  const run = state.active_run;
+  if (flags.fromJson) {
+    const jsonPath = typeof flags.fromJson === 'string' ? flags.fromJson : positional[0];
+    if (!jsonPath) throw new Error('Usage: eos intel figma-parity --from-json <path>');
+    const result = ingestFigmaParityFromJson(root, run, jsonPath, state);
+    if (!result.ok) {
+      console.error(`Figma parity ingest failed: ${(result.errors || []).join('; ')}`);
+      process.exitCode = 1;
+      return result;
+    }
+    initFeatureSession(run);
+    run.feature_session.figma_parity.all_matched = result.all_matched;
+    run.feature_session.figma_parity.status = result.all_matched ? 'passed_pending_confirm' : 'failed';
+    saveState(root, state);
+    console.log(`Figma parity report ingested (all_matched=${result.all_matched})`);
+    return result;
+  }
+  console.log('Usage: eos intel figma-parity --from-json <path>');
+  return { ok: false };
 }
 
 export async function cmdIntelFigma(root, home, flags = {}, positional = []) {

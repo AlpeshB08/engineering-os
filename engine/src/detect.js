@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileExists } from './paths.js';
 import { today } from './util.js';
+import { scanE2eDetectionSignals } from './intelligence/testRepoScan.js';
 
 function cap(present, evidence = []) {
   return { present: Boolean(present), evidence };
@@ -46,9 +47,22 @@ export function detectCapabilities(root) {
     '.eslintrc.cjs',
     '.eslintrc.json',
   ]);
+  const biomeFiles = hasAny(root, ['biome.json', 'biome.jsonc']);
   evidence.lint = cap(
-    lintFiles.length > 0 || Boolean(deps.eslint),
-    lintFiles.length ? lintFiles : deps.eslint ? ['package.json#eslint'] : []
+    lintFiles.length > 0 || Boolean(deps.eslint) || biomeFiles.length > 0 || Boolean(deps['@biomejs/biome']),
+    lintFiles.length
+      ? lintFiles
+      : biomeFiles.length
+        ? biomeFiles
+        : deps.eslint
+          ? ['package.json#eslint']
+          : deps['@biomejs/biome']
+            ? ['package.json#@biomejs/biome']
+            : []
+  );
+  evidence.biome = cap(
+    biomeFiles.length > 0 || Boolean(deps['@biomejs/biome']),
+    biomeFiles.length ? biomeFiles : deps['@biomejs/biome'] ? ['package.json#@biomejs/biome'] : []
   );
 
   const formatFiles = hasAny(root, [
@@ -68,24 +82,43 @@ export function detectCapabilities(root) {
   if (deps.jest || deps.vitest || deps.mocha || deps['@playwright/test'] || deps.cypress) {
     testEvidence.push('package.json#test-deps');
   }
+  if (pkg?.jest && typeof pkg.jest === 'object') testEvidence.push('package.json#jest');
   const testConfigs = hasAny(root, [
     'jest.config.js',
     'jest.config.ts',
+    'jest.config.mjs',
     'vitest.config.ts',
     'vitest.config.js',
+    'vitest.config.mjs',
     'playwright.config.ts',
     'cypress.config.ts',
+    'mocha.config.js',
+    '.mocharc.json',
   ]);
   testEvidence.push(...testConfigs);
+  const e2eSignals = scanE2eDetectionSignals(root);
+  const e2eSpecCount = e2eSignals.tests.length;
+  if (e2eSpecCount) testEvidence.push(`e2e-specs:${e2eSpecCount}`);
+  const e2eDepPaths = e2eSignals.dependencies.map((d) => d.path);
+  testEvidence.push(...e2eDepPaths.slice(0, 4), ...e2eSignals.configs.slice(0, 4));
   evidence['unit-tests'] = cap(
-    Boolean(deps.jest || deps.vitest || deps.mocha) ||
-      testConfigs.some((f) => f.includes('jest') || f.includes('vitest')),
+    Boolean(
+      deps.jest ||
+        deps.vitest ||
+        deps.mocha ||
+        pkg?.jest ||
+        testConfigs.some((f) => /jest|vitest|mocha/i.test(f))
+    ),
     testEvidence
   );
   evidence['e2e-tests'] = cap(
-    Boolean(deps['@playwright/test'] || deps.cypress) ||
-      testConfigs.some((f) => f.includes('playwright') || f.includes('cypress')),
-    testEvidence.filter((e) => /playwright|cypress/i.test(e))
+    Boolean(
+      e2eSignals.dependencies.length > 0 ||
+        e2eSignals.configs.length > 0 ||
+        e2eSpecCount > 0 ||
+        e2eSignals.scripts.length > 0
+    ),
+  [...new Set(testEvidence.filter((e) => /playwright|cypress|e2e-specs|@playwright/i.test(e)))].slice(0, 12)
   );
 
   const ci = hasAny(root, ['.github/workflows', '.gitlab-ci.yml', 'Jenkinsfile', '.circleci']);
@@ -180,6 +213,17 @@ export function detectCapabilities(root) {
   return evidence;
 }
 
+export function detectPackageManager(root, capabilities = null) {
+  if (fileExists(path.join(root, 'pnpm-lock.yaml'))) return 'pnpm';
+  if (fileExists(path.join(root, 'yarn.lock'))) return 'yarn';
+  if (fileExists(path.join(root, 'bun.lockb'))) return 'bun';
+  const caps = capabilities || {};
+  const ev = caps.package_manager?.evidence || [];
+  if (ev.some((e) => e.includes('pnpm'))) return 'pnpm';
+  if (ev.some((e) => e.includes('yarn'))) return 'yarn';
+  return 'npm';
+}
+
 /**
  * Resolve runnable validation commands from package.json scripts and capabilities.
  */
@@ -187,13 +231,7 @@ export function detectRunnableCommands(root, capabilities) {
   const pkgPath = path.join(root, 'package.json');
   const pkg = fileExists(pkgPath) ? readJson(pkgPath) : null;
   const scripts = pkg?.scripts || {};
-  const pm = capabilities.package_manager?.present
-    ? capabilities.package_manager.evidence?.some((e) => e.includes('pnpm'))
-      ? 'pnpm'
-      : capabilities.package_manager.evidence?.some((e) => e.includes('yarn'))
-        ? 'yarn'
-        : 'npm'
-    : 'npm';
+  const pm = detectPackageManager(root, capabilities);
   const run = (script) => `${pm} run ${script}`;
 
   const checks = [];

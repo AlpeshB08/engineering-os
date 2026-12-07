@@ -74,11 +74,13 @@ export function generateE2eTestFromScenario({
   testCapabilities = {},
   runId = '',
   targetPath = '',
+  existingSpec = null,
 } = {}) {
   if (!scenario.scenarioId || !/^AC\d+-E\d+$/i.test(scenario.scenarioId)) {
     throw new Error('E2E generation requires an AC{n}-E## feature scenario.');
   }
-  const framework = testCapabilities.e2e?.framework || 'playwright';
+  const framework =
+    existingSpec?.framework || testCapabilities.e2e?.framework || 'playwright';
   const pomDecision = shouldUsePageObjectModel(testCapabilities, {
     flowCount: 1,
     repeatedPage: /flow|journey|wizard/i.test(scenario.description || ''),
@@ -94,8 +96,15 @@ export function generateE2eTestFromScenario({
     role: scenario.role,
     name: scenario.accessibleName,
   });
-  const fileName = targetPath || `tests/e2e/${(scenario.scenarioId || 'scenario').toLowerCase()}.spec.ts`;
+  const defaultDir =
+    testCapabilities.e2e?.inventory?.specs?.[0]?.relPath?.split('/').slice(0, -1).join('/') ||
+    'tests/e2e';
+  const fileName =
+    targetPath ||
+    existingSpec?.relPath ||
+    `${defaultDir}/${(scenario.scenarioId || 'scenario').toLowerCase()}.spec.ts`;
   const testName = `${scenario.scenarioId}: ${scenario.description}`;
+  const generationMode = existingSpec ? 'reuse_extend' : 'new_spec';
 
   if (framework === 'cypress') {
     return {
@@ -114,13 +123,18 @@ export function generateE2eTestFromScenario({
     ? `  const pageObj = new FeaturePage(page);\n  await pageObj.open();\n  await pageObj.completeFlow();\n  await expect(page.getByTestId('${scenario.testId || featureSlug}')).toBeVisible();`
     : `  await page.goto('${route}');\n  await expect(page.locator('${selector}')).toBeVisible();`;
 
+  const reuseNote = existingSpec
+    ? `// Extends existing suite: ${existingSpec.relPath}\n// Add or update the scenario below; do not duplicate journeys already covered.\n`
+    : '';
   return {
     framework,
     file: fileName,
     testName,
     purpose: 'acceptance-criterion',
+    generationMode,
+    existingSpec: existingSpec?.relPath || null,
     content:
-      `// ${scenario.scenarioId}: ${scenario.description}\n// Run ID: ${runId}\nimport { test, expect } from '@playwright/test';${pomImport}\n\ntest('${testName}', async ({ page }) => {\n${body}\n});\n`,
+      `${reuseNote}// ${scenario.scenarioId}: ${scenario.description}\n// Run ID: ${runId}\nimport { test, expect } from '@playwright/test';${pomImport}\n\ntest('${testName}', async ({ page }) => {\n${body}\n});\n`,
     pom: pomDecision,
     selectors: [selector],
   };

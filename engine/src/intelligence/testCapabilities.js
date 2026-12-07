@@ -10,6 +10,15 @@ import { fileExists } from '../paths.js';
 import { detectCapabilities } from '../detect.js';
 import { authorizeApplicationMutation } from '../guard.js';
 import { loadState } from '../state.js';
+import {
+  detectUnitTestConvention,
+  findUnitConfigEvidence,
+  scanE2eSpecInventory,
+  scanE2eDetectionSignals,
+  matchE2eSpecsForFeature,
+  formatTestDetectionReport,
+  resolveFeatureTestGenerationPath,
+} from './testRepoScan.js';
 
 function isManualFallbackResolved(run, kind) {
   const decisions = run.workflow_decisions || {};
@@ -51,7 +60,7 @@ export const SETUP_VERIFICATION = {
 };
 
 const UNIT_FRAMEWORKS = ['vitest', 'jest', 'mocha', 'pytest', 'junit'];
-const E2E_FRAMEWORKS = ['playwright', 'cypress', 'selenium', 'webdriverio'];
+const E2E_FRAMEWORKS = ['playwright', 'cypress', 'selenium', 'webdriverio', 'puppeteer', 'testcafe'];
 
 function readJson(file) {
   try {
@@ -219,7 +228,8 @@ function assessUnitCapability(root, baseCapabilities = {}, pkg = null) {
   const scripts = pkg?.scripts || {};
   const pm = detectPackageManager(root, baseCapabilities);
 
-  const configFiles = hasAny(root, [
+  const configFiles = findUnitConfigEvidence(root, pkg);
+  const legacyConfigs = hasAny(root, [
     'jest.config.js',
     'jest.config.ts',
     'jest.config.mjs',
@@ -229,40 +239,57 @@ function assessUnitCapability(root, baseCapabilities = {}, pkg = null) {
     'pytest.ini',
     'pyproject.toml',
   ]);
+  const allConfigs = [...new Set([...configFiles, ...legacyConfigs])];
+  const convention = detectUnitTestConvention(root);
   const testDirs = globExists(root, ['__tests__', 'tests/unit', 'test/unit', 'tests']);
   const depEvidence = [
     ...UNIT_FRAMEWORKS.filter((f) => deps[f]).map((f) => `package.json#${f}`),
     ...(fileExists(path.join(root, 'pyproject.toml')) ? ['pyproject.toml'] : []),
   ];
-  const evidence = [...configFiles, ...depEvidence, ...testDirs.slice(0, 5)];
-  const framework = inferFrameworkFromEvidence([...configFiles, ...depEvidence], 'unit');
+  const evidence = [...allConfigs, ...depEvidence, ...convention.examplePaths.slice(0, 5), ...testDirs.slice(0, 3)];
+  const framework =
+    inferFrameworkFromEvidence([...allConfigs, ...depEvidence], 'unit') ||
+    (deps.jest ? 'jest' : deps.vitest ? 'vitest' : deps.mocha ? 'mocha' : null);
   const hasScript = Boolean(scripts.test || scripts['test:unit']);
-  const hasConfig = configFiles.length > 0;
+  const hasConfig = allConfigs.length > 0;
   const hasDepsOnly = depEvidence.length > 0 && !hasConfig && !hasScript;
+  const hasTestFiles = convention.sampleCount > 0;
 
   let status = CAPABILITY_STATUS.UNAVAILABLE;
   const gaps = [];
 
+  const canRun =
+    hasScript || (hasTestFiles && framework) || (hasConfig && framework && (deps[framework] || framework === 'jest'));
   if (hasConfig && hasScript) {
     status = CAPABILITY_STATUS.AVAILABLE;
+  } else if ((hasConfig || hasDepsOnly) && canRun) {
+    status = CAPABILITY_STATUS.AVAILABLE;
+    if (!hasScript) gaps.push('no package.json test script — will use framework exec fallback');
   } else if (hasConfig || hasScript) {
     status = CAPABILITY_STATUS.PARTIAL;
     if (!hasScript) gaps.push('missing test script in package.json');
     if (!hasConfig) gaps.push('missing unit test configuration file');
-  } else if (hasDepsOnly || testDirs.length) {
+  } else if (hasDepsOnly || hasTestFiles) {
     status = CAPABILITY_STATUS.UNCERTAIN;
     if (hasDepsOnly) gaps.push('dependency detected without runnable test script/config');
-    if (testDirs.length && !hasScript) gaps.push('test files present but no standard test script');
+    if (hasTestFiles && !hasScript) gaps.push('test files present but no standard test script');
   }
 
-  const runCommand = resolveRunCommand(root, pkg, pm, scripts, ['test', 'test:unit'], framework);
+  let runCommand = resolveRunCommand(root, pkg, pm, scripts, ['test', 'test:unit'], framework);
+  if (!runCommand && framework === 'jest' && hasConfig) {
+    runCommand = `${pm} exec jest`;
+  }
+  if (!runCommand && framework === 'vitest' && hasConfig) {
+    runCommand = `${pm} exec vitest run`;
+  }
 
   return {
     kind: 'unit',
     status,
     framework,
     evidence,
-    configPaths: configFiles,
+    configPaths: allConfigs,
+    fileConvention: convention,
     testScriptPresent: hasScript,
     runCommand: status === CAPABILITY_STATUS.AVAILABLE ? runCommand : runCommand || null,
     gaps,
@@ -301,78 +328,122 @@ function hasE2eSpecFiles(root, dirs = []) {
 export function describeE2eUnavailability(cap = {}) {
   const framework = cap.framework;
   const gaps = (cap.gaps || []).filter(Boolean);
-  if (!framework) {
+  const signals = cap.signals || {};
+  const hasAnySignal =
+    signals.dependencies?.length ||
+    signals.configs?.length ||
+    signals.tests?.length ||
+    signals.scripts?.length;
+  if (!framework && !hasAnySignal) {
     return 'E2E is appropriate for this feature, but no E2E framework is configured in this repository.';
   }
-  const named = framework.charAt(0).toUpperCase() + framework.slice(1);
+  const named = framework
+    ? framework.charAt(0).toUpperCase() + framework.slice(1)
+    : 'E2E';
+  const missingConfigGap = gaps.find((g) => /no config|create playwright\.config/i.test(g));
+  if (missingConfigGap) {
+    return `E2E is appropriate for this feature. ${missingConfigGap}`;
+  }
   if (cap.status === CAPABILITY_STATUS.UNCERTAIN) {
     return `E2E is appropriate for this feature. **${named}** is a dependency of this repository, but there is no runnable script or config, so EOS cannot execute it${gaps.length ? ` (${gaps.join('; ')})` : ''}.`;
   }
   return `E2E is appropriate for this feature. This repository does have **${named}** set up, but EOS cannot run it for this feature${gaps.length ? ` (${gaps.join('; ')})` : ''} — so this change would not get real E2E coverage.`;
 }
 
+function primaryE2eFramework(signals = {}, inventory = {}) {
+  const fromDeps = signals.dependencies?.[0]?.framework;
+  const fromSpecs = inventory.frameworks?.[0];
+  const fromConfig = inferFrameworkFromEvidence(signals.configs || [], 'e2e');
+  return fromDeps || fromConfig || fromSpecs || null;
+}
+
+function configGapMessage(framework) {
+  const named = framework ? framework.charAt(0).toUpperCase() + framework.slice(1) : 'E2E';
+  if (framework === 'playwright') {
+    return `${named} installed but no config found; create playwright.config.ts (or .js/.mjs/.cjs)`;
+  }
+  if (framework === 'cypress') {
+    return `${named} installed but no config found; create cypress.config.ts (or .js)`;
+  }
+  if (framework === 'webdriverio') {
+    return `${named} installed but no config found; create wdio.conf.ts (or .js)`;
+  }
+  return `${named} installed but no E2E config file found`;
+}
+
 function assessE2eCapability(root, baseCapabilities = {}, pkg = null) {
   pkg = pkg || (fileExists(path.join(root, 'package.json')) ? readJson(path.join(root, 'package.json')) : null);
-  const deps = { ...(pkg?.dependencies || {}), ...(pkg?.devDependencies || {}) };
   const scripts = pkg?.scripts || {};
   const pm = detectPackageManager(root, baseCapabilities);
-
-  // Config discovery must cover the extensions and nested layouts real projects use —
-  // a config under e2e/ or tests/ is just as valid as one at the repository root.
-  const configNames = [];
-  for (const base of ['playwright.config', 'cypress.config']) {
-    for (const ext of ['ts', 'js', 'mjs', 'cjs', 'mts', 'cts']) configNames.push(`${base}.${ext}`);
-  }
-  configNames.push('wdio.conf.js', 'wdio.conf.ts', 'wdio.conf.mjs');
-  const configLocations = ['', 'e2e/', 'tests/', 'test/', 'config/', 'playwright/', 'cypress/'];
-  const configFiles = hasAny(
-    root,
-    configLocations.flatMap((dir) => configNames.map((name) => `${dir}${name}`))
-  );
-  const e2eDirs = globExists(root, ['e2e', 'tests/e2e', 'cypress', 'playwright']);
-  const depEvidence = [
-    deps['@playwright/test'] ? 'package.json#@playwright/test' : null,
-    deps.cypress ? 'package.json#cypress' : null,
-    deps.selenium ? 'package.json#selenium-webdriver' : null,
-    deps.webdriverio ? 'package.json#webdriverio' : null,
-  ].filter(Boolean);
-  const evidence = [...configFiles, ...depEvidence, ...e2eDirs.slice(0, 5)];
-  const framework = inferFrameworkFromEvidence([...configFiles, ...depEvidence], 'e2e');
-  const hasScript = Boolean(scripts['test:e2e'] || scripts.e2e);
+  const signals = scanE2eDetectionSignals(root);
+  const inventory = signals.inventory;
+  const configFiles = signals.configs;
+  const depEvidence = signals.dependencies.map((d) => d.path);
+  const hasDep = signals.dependencies.length > 0;
   const hasConfig = configFiles.length > 0;
-  const hasDepsOnly = depEvidence.length > 0 && !hasConfig && !hasScript;
+  const hasScript = signals.scripts.length > 0;
+  const hasSpecs = signals.tests.length > 0;
+  const framework = primaryE2eFramework(signals, inventory);
+  const evidence = [
+    ...depEvidence,
+    ...configFiles,
+    ...signals.tests.slice(0, 8),
+    ...signals.scripts.map((s) => s.path),
+  ];
+  const anySignal = hasDep || hasConfig || hasSpecs || hasScript;
 
   let status = CAPABILITY_STATUS.UNAVAILABLE;
   const gaps = [];
 
-  // A runnable suite is what matters, not the presence of a config file: Playwright and
-  // Cypress both run with built-in defaults. A framework dependency plus a runnable e2e
-  // script plus actual spec files is a working E2E setup even with no config on disk.
-  const hasSpecs = e2eDirs.length > 0 && hasE2eSpecFiles(root, e2eDirs);
-  const runnableWithoutConfig = Boolean(framework) && hasScript && hasSpecs;
-
-  if ((hasConfig && hasScript) || runnableWithoutConfig) {
+  if (hasDep && hasConfig) {
     status = CAPABILITY_STATUS.AVAILABLE;
-    if (!hasConfig) gaps.push('no e2e config file found — running with framework defaults');
-  } else if (hasConfig || hasScript || (e2eDirs.length && framework)) {
+    if (!hasSpecs) gaps.push('no e2e spec files yet — ready to add new scenarios');
+    if (!hasScript) gaps.push('no dedicated e2e script — using framework CLI');
+  } else if (hasDep && (hasSpecs || hasScript)) {
+    status = CAPABILITY_STATUS.AVAILABLE;
+    if (!hasConfig) gaps.push(configGapMessage(framework));
+    if (!hasScript) gaps.push('no dedicated e2e script — using framework CLI');
+  } else if (hasDep) {
     status = CAPABILITY_STATUS.PARTIAL;
+    gaps.push(configGapMessage(framework));
+    if (!hasScript) gaps.push('no e2e script in package.json');
+  } else if (hasConfig || hasScript || hasSpecs) {
+    status = CAPABILITY_STATUS.PARTIAL;
+    if (!hasDep) gaps.push('e2e config or specs found but framework dependency not detected in package.json');
     if (!hasScript) gaps.push('missing e2e script in package.json');
     if (!hasConfig) gaps.push('missing e2e configuration file');
-  } else if (hasDepsOnly) {
-    status = CAPABILITY_STATUS.UNCERTAIN;
-    gaps.push('e2e dependency detected without runnable script/config');
+  } else if (!anySignal) {
+    gaps.push('no E2E setup found (no dependency, config, spec files, or scripts)');
   }
 
-  const runCommand = resolveRunCommand(root, pkg, pm, scripts, ['test:e2e', 'e2e'], framework);
+  const scriptMap = { ...scripts };
+  for (const hit of signals.scripts) {
+    if (!scriptMap[hit.name]) scriptMap[hit.name] = hit.command;
+  }
+  let runCommand = resolveRunCommand(root, pkg, pm, scriptMap, ['test:e2e', 'e2e', 'test:playwright', 'playwright', 'cypress'], framework);
+  if (!runCommand && framework === 'playwright') runCommand = `${pm} exec playwright test`;
+  if (!runCommand && framework === 'cypress') runCommand = `${pm} exec cypress run`;
 
   return {
     kind: 'e2e',
     status,
     framework,
     evidence,
+    signals: {
+      dependencies: signals.dependencies,
+      configs: signals.configs,
+      tests: signals.tests,
+      scripts: signals.scripts,
+      packageJsonPaths: signals.packageJsonPaths.map((p) => normalizeRel(root, p)),
+    },
     configPaths: configFiles,
+    inventory,
+    specFileCount: inventory.specCount,
     testScriptPresent: hasScript,
-    runCommand: status === CAPABILITY_STATUS.AVAILABLE ? runCommand : runCommand || null,
+    runCommand:
+      status === CAPABILITY_STATUS.AVAILABLE || (framework && hasDep)
+        ? runCommand
+        : runCommand || null,
     gaps,
     pageObjects: detectPageObjectStructure(root),
     reuseDecision: evaluateReuseDecision(root, 'e2e', { framework, evidence, status }),
@@ -453,21 +524,43 @@ export function evaluateReuseDecision(root, kind, cap = {}) {
 }
 
 export function isAutomationAvailable(cap = {}) {
-  return cap.status === CAPABILITY_STATUS.AVAILABLE;
+  if (cap.status === CAPABILITY_STATUS.AVAILABLE) return true;
+  if (cap.kind === 'e2e' && cap.framework && cap.status !== CAPABILITY_STATUS.UNAVAILABLE) {
+    return true;
+  }
+  return false;
 }
 
-export function detectTestCapabilities(root, baseCapabilities = null) {
+export {
+  formatTestDetectionReport,
+  resolveFeatureTestGenerationPath,
+  scanE2eSpecInventory,
+  scanE2eDetectionSignals,
+  listWorkspacePackageJsonPaths,
+  matchE2eSpecsForFeature,
+  detectUnitTestConvention,
+} from './testRepoScan.js';
+
+export function detectTestCapabilities(root, baseCapabilities = null, context = {}) {
   const caps = baseCapabilities || detectCapabilities(root);
   const ecosystem = detectRepositoryEcosystem(root, caps);
   const pkgPath = path.join(root, 'package.json');
   const pkg = fileExists(pkgPath) ? readJson(pkgPath) : null;
   const unit = assessUnitCapability(root, caps, pkg);
   const e2e = assessE2eCapability(root, caps, pkg);
+  const generationPath = resolveFeatureTestGenerationPath({
+    root,
+    testCapabilities: { unit, e2e },
+    contractText: context.contractText || '',
+    intake: context.intake || {},
+  });
 
   return {
     ecosystem,
     unit,
     e2e,
+    generationPath,
+    detectionReport: formatTestDetectionReport({ unit, e2e }, generationPath),
     browser: {
       ...e2e,
       kind: 'browser',

@@ -58,7 +58,12 @@ function validateDecisions(decisions, errors) {
     requireKeys(decision, ['id', 'category', 'status', 'question', 'impact', 'options', 'required'], label, errors);
     if (decision.id !== id) errors.push(`${label}.id must match its key`);
     if (!['pending', 'answered'].includes(decision.status)) errors.push(`${label}.status invalid`);
-    if (!Array.isArray(decision.options) || decision.options.length < 2) {
+    const answerType = decision.answerType || 'choice';
+    if (answerType === 'free_text') {
+      if (decision.options !== undefined && !Array.isArray(decision.options)) {
+        errors.push(`${label}.options must be an array when present`);
+      }
+    } else if (!Array.isArray(decision.options) || decision.options.length < 2) {
       errors.push(`${label}.options must contain at least two choices`);
     }
     if (typeof decision.required !== 'boolean') errors.push(`${label}.required must be boolean`);

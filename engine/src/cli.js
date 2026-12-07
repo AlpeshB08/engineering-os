@@ -7,6 +7,7 @@ import {
   detectCapabilities,
   renderRepositoryProfile,
 } from './detect.js';
+import { detectTestCapabilities } from './intelligence/testCapabilities.js';
 import {
   analyzeChangeImpact,
   buildContextPack,
@@ -47,6 +48,8 @@ import {
   cmdFeatureContinue,
   cmdIntelJira,
   cmdIntelFigma,
+  cmdIntelStaticAnalysis,
+  cmdIntelFigmaParity,
   cmdOrchestratePlan,
   cmdPlanBundle,
   handleTestCapabilityGate,
@@ -138,6 +141,8 @@ Intelligence:
   eos intel reuse <query>
   eos intel change-impact <path>
   eos intel jira [KEY|URL] [--from-json <path>]
+  eos intel figma-parity --from-json <path>
+  eos intel static-analysis --run
   eos intel figma [--from-json <path>]
   eos intel verify-matrix
   eos intel backend
@@ -202,8 +207,14 @@ function parseArgs(argv) {
     else if (a === '--shell') flags.shell = true;
     else if (a === '--mcp') flags.mcp = true;
     else if (a === '--dry-run') flags.dryRun = true;
-    else if (a === '--run') flags.run = args[++i];
-    else if (a.startsWith('--run=')) flags.run = a.slice('--run='.length);
+    else if (a === '--run') flags.run = true;
+    else if (a.startsWith('--run=')) flags.run = a.slice('--run='.length) || true;
+    else if (a === '--static-warning') flags.staticWarning = args[++i];
+    else if (a.startsWith('--static-warning=')) flags.staticWarning = a.slice('--static-warning='.length);
+    else if (a === '--static-action') flags.staticAction = args[++i];
+    else if (a.startsWith('--static-action=')) flags.staticAction = a.slice('--static-action='.length);
+    else if (a === '--static-reason') flags.staticReason = args[++i];
+    else if (a.startsWith('--static-reason=')) flags.staticReason = a.slice('--static-reason='.length);
     else positional.push(a);
   }
   return { command, positional, flags };
@@ -309,6 +320,8 @@ function cmdDetect(root, home) {
   state.capabilities = capabilities;
   state.archetype = archetype;
   state.framework_home = state.framework_home || home;
+  const testCapabilities = detectTestCapabilities(root, capabilities);
+  state.test_capabilities = testCapabilities;
   saveState(root, state);
   writeProfile(root, capabilities, archetype);
   console.log(`Updated repository profile (${archetype})`);
@@ -316,6 +329,10 @@ function cmdDetect(root, home) {
     .filter(([, v]) => v.present)
     .map(([k]) => k);
   console.log(`Capabilities: ${present.join(', ') || '(none detected)'}`);
+  if (testCapabilities.detectionReport) {
+    console.log('');
+    console.log(testCapabilities.detectionReport);
+  }
 }
 
 function cmdStart(root, home, workflowId) {
@@ -909,6 +926,14 @@ async function cmdIntel(root, home, positional, flags) {
 
   if (sub === 'figma') {
     return cmdIntelFigma(root, home, flags, positional.slice(1));
+  }
+
+  if (sub === 'figma-parity') {
+    return cmdIntelFigmaParity(root, flags, positional.slice(1));
+  }
+
+  if (sub === 'static-analysis') {
+    return cmdIntelStaticAnalysis(root, flags);
   }
 
   if (sub === 'verify-matrix') {

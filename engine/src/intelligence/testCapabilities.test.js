@@ -119,12 +119,12 @@ test('3: no E2E framework detected as unavailable', () => {
   assert.equal(caps.e2e.status, CAPABILITY_STATUS.UNAVAILABLE);
 });
 
-test('4: partial E2E configuration detected', () => {
+test('4: E2E available with dependency + config even without e2e script', () => {
   const dir = makeDir();
   writePkg(dir, { devDependencies: { '@playwright/test': '1.49.0' } });
   fs.writeFileSync(path.join(dir, 'playwright.config.ts'), 'export default {}');
   const caps = detectTestCapabilities(dir);
-  assert.equal(caps.e2e.status, CAPABILITY_STATUS.PARTIAL);
+  assert.equal(caps.e2e.status, CAPABILITY_STATUS.AVAILABLE);
   assert.ok(caps.e2e.gaps.some((g) => /script/i.test(g)));
 });
 
@@ -887,8 +887,7 @@ test('e2e is available with dep + script + specs even without a root config file
   const caps = detectTestCapabilities(root, {});
   assert.equal(caps.e2e.status, 'available');
   assert.equal(isAutomationAvailable(caps.e2e), true);
-  // it must stay honest that no config file was found
-  assert.match(caps.e2e.gaps.join(' '), /defaults/i);
+  assert.match(caps.e2e.gaps.join(' '), /no config found/i);
 });
 
 test('e2e config discovery covers nested directories and .mts/.cts extensions', async () => {
@@ -901,11 +900,43 @@ test('e2e config discovery covers nested directories and .mts/.cts extensions', 
   );
 });
 
-test('e2e is NOT claimed available when there are no spec files to run', async () => {
+test('e2e is available with dep + script + config when there are no spec files yet', async () => {
   const { detectTestCapabilities, isAutomationAvailable } = await import('./testCapabilities.js');
-  const caps = detectTestCapabilities(mkE2eRepo({ spec: false }), {});
-  assert.notEqual(caps.e2e.status, 'available');
-  assert.equal(isAutomationAvailable(caps.e2e), false);
+  const caps = detectTestCapabilities(mkE2eRepo({ spec: false, rootConfig: true }), {});
+  assert.equal(caps.e2e.status, 'available');
+  assert.equal(isAutomationAvailable(caps.e2e), true);
+  assert.match(caps.e2e.gaps.join(' '), /no e2e spec files yet/i);
+  assert.match(caps.detectionReport, /E2E signals:/);
+});
+
+test('playwright dependency without config reports targeted gap, not no setup found', async () => {
+  const { detectTestCapabilities } = await import('./testCapabilities.js');
+  const caps = detectTestCapabilities(mkE2eRepo({ spec: false, rootConfig: false }), {});
+  assert.match(caps.e2e.gaps.join(' '), /no config found/i);
+  assert.doesNotMatch(caps.e2e.gaps.join(' '), /no E2E setup found/i);
+  assert.match(caps.detectionReport, /dependencies:.*@playwright\/test/);
+});
+
+test('monorepo workspace package.json supplies playwright dependency', async () => {
+  const { detectTestCapabilities } = await import('./testCapabilities.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eos-e2e-mono-'));
+  fs.mkdirSync(path.join(root, 'apps', 'web', 'e2e'), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, 'package.json'),
+    JSON.stringify({ name: 'mono', private: true, workspaces: ['apps/*'] })
+  );
+  fs.writeFileSync(
+    path.join(root, 'apps', 'web', 'package.json'),
+    JSON.stringify({
+      name: 'web',
+      devDependencies: { '@playwright/test': '^1.49.0' },
+      scripts: { 'test:e2e': 'playwright test' },
+    })
+  );
+  fs.writeFileSync(path.join(root, 'apps', 'web', 'e2e', 'login.spec.ts'), `import { test } from '@playwright/test';\ntest('login', () => {});\n`);
+  const caps = detectTestCapabilities(root, {});
+  assert.equal(caps.e2e.status, 'available');
+  assert.ok(caps.e2e.signals.dependencies.some((d) => d.path.includes('apps/web')));
 });
 
 // --- A repository that HAS Playwright must never be told it has no E2E framework ------

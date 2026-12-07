@@ -48,6 +48,53 @@ function resolvePlanningDecisions(repo) {
   }
 }
 
+const FIGMA_URL = 'https://www.figma.com/design/abc/Dark?node-id=1-2';
+
+function figmaDiscoveryPayload() {
+  return {
+    url: FIGMA_URL,
+    components: [{ name: 'Settings', figma_node_id: '1:2', code_path: 'src/pages/Settings.tsx' }],
+    screens: ['Settings'],
+    ui_requirements: ['Dark mode toggle on settings page'],
+    discovery: { complete: true, source: 'test', completed_at: new Date().toISOString() },
+    open_questions: [],
+  };
+}
+
+function writeFigmaParityPass(repo) {
+  const eos = path.join(repo, '.engineering-os');
+  fs.mkdirSync(path.join(eos, 'integrations'), { recursive: true });
+  fs.writeFileSync(
+    path.join(eos, 'integrations', 'figma-discovery.json'),
+    JSON.stringify(figmaDiscoveryPayload())
+  );
+  const parityPath = path.join(eos, 'parity-pass.json');
+  fs.writeFileSync(
+    parityPath,
+    JSON.stringify({
+      components: [
+        {
+          component: 'Settings',
+          figma_node_id: '1:2',
+          matched: 'Y',
+          diff: '—',
+          fix_applied: '—',
+          figma_screenshot: 'figma.png',
+          build_screenshot: 'build.png',
+        },
+      ],
+    })
+  );
+  runEos(repo, ['intel', 'figma-parity', '--from-json', parityPath]);
+  continueTurn(repo, ['--confirm', 'figma-parity']);
+}
+
+function writeStaticAnalysisPass(repo) {
+  const res = runEos(repo, ['intel', 'static-analysis', '--run']);
+  assert.equal(res.code, 0, res.stderr || res.stdout);
+  continueTurn(repo, ['--confirm', 'static-analysis']);
+}
+
 function writeRegressionTests(repo) {
   const run = loadState(repo).active_run;
   const regIds = (run?.feature_session?.regression?.cases || [])
@@ -68,8 +115,20 @@ test('clean consumer: full conversational /feature lifecycle reaches completion 
   const repo = mkFrontendRepo();
   runEos(repo, ['init']);
   gitInit(repo);
+  const eos = path.join(repo, '.engineering-os');
+  fs.mkdirSync(path.join(eos, 'integrations'), { recursive: true });
+  fs.writeFileSync(
+    path.join(eos, 'integrations', 'figma-discovery.json'),
+    JSON.stringify(figmaDiscoveryPayload())
+  );
 
-  const started = runEos(repo, ['feature', '--context', 'Add a dark mode toggle to the settings page that persists the preference to localStorage']);
+  const started = runEos(repo, [
+    'feature',
+    '--figma',
+    FIGMA_URL,
+    '--context',
+    'Add a dark mode toggle to the settings page that persists the preference to localStorage',
+  ]);
   assert.equal(started.code, 0, started.stderr || started.stdout);
   const runId = loadState(repo).active_run.id;
 
@@ -115,6 +174,8 @@ test('clean consumer: full conversational /feature lifecycle reaches completion 
   ]);
   assert.equal(implemented.code, 0, implemented.stderr);
   assert.deepEqual(implemented.turn.implementation.blocked_reasons || [], [], 'implementation evidence validated');
+  writeFigmaParityPass(repo);
+  writeStaticAnalysisPass(repo);
 
   // 4. Drive manual QA / regression / verify / review / delivery to completion.
   let done = false;
@@ -126,7 +187,11 @@ test('clean consumer: full conversational /feature lifecycle reaches completion 
     }
     const turn = continueTurn(repo, []).turn || {};
     const stage = turn.stage;
-    if (stage === 'manual_qa') {
+    if (stage === 'figma_parity') {
+      writeFigmaParityPass(repo);
+    } else if (stage === 'static_analysis') {
+      writeStaticAnalysisPass(repo);
+    } else if (stage === 'manual_qa') {
       continueTurn(repo, ['--confirm', 'manual-qa']);
     } else if (stage === 'regression') {
       writeRegressionTests(repo);
@@ -163,6 +228,17 @@ test('clean consumer: full conversational /feature lifecycle reaches completion 
   // Permanent project metadata is preserved.
   assert.ok(fs.existsSync(path.join(repo, '.engineering-os', 'repository-profile.md')));
   assert.ok(fs.existsSync(path.join(repo, '.engineering-os', 'state.json')));
+
+  // Second feature can start cleanly after delivery (no stale active run).
+  const second = runEos(repo, [
+    'feature',
+    '--context',
+    'Add a font-size setting to the same settings page',
+  ]);
+  assert.equal(second.code, 0, second.stderr || second.stdout);
+  const secondId = loadState(repo).active_run?.id;
+  assert.ok(secondId, 'second feature run started');
+  assert.notEqual(secondId, runId, 'second run is a new run id');
 });
 
 test('clean consumer: an incomplete run keeps its artifacts recoverable (no premature cleanup)', () => {

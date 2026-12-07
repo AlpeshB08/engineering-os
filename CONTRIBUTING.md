@@ -59,7 +59,7 @@ Use clear, conventional messages:
 1. Ensure `CHANGELOG.md` is updated and version bumped in `package.json`.
 2. `npm run validate && npm test`
 3. `npm pack --dry-run` — confirm no `*.test.js` or `engine/test/` in the listing.
-4. `npm publish --dry-run` then `npm publish --provenance --access public` (requires npm login + 2FA).
+4. `npm publish --dry-run` then `npm publish --access public` (requires npm login + 2FA). Prefer CI release job for provenance.
 5. Tag: `git tag vX.Y.Z && git push origin vX.Y.Z` and create a GitHub release.
 
 Rollback: `npm deprecate feature-delivery-cli@X.Y.Z "reason"` (preferred). Unpublish only within npm’s 72-hour window if necessary.

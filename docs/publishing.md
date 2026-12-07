@@ -17,7 +17,8 @@ Review the pack list: no `**/*.test.js`, no `engine/test/`.
 
 ```bash
 npm login   # account with 2FA
-npm publish --provenance --access public
+npm publish --access public
+# Provenance (optional): use GitHub Actions publish job with OIDC, not local CLI
 ```
 
 GitHub Actions (`.github/workflows/ci.yml`) publishes on **GitHub Release published** when `NPM_TOKEN` is configured.

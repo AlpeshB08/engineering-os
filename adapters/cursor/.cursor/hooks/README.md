@@ -10,7 +10,7 @@ Hooks when `eos` is available:
 | `beforeShellExecution` | `eos guard hook --shell` | Shell redirects and destructive commands |
 | `beforeMCPExecution` | `eos guard hook --mcp` | MCP write/upload tools |
 
-All hooks use `"failClosed": true`.
+All hooks use `"failClosed": false` (Cursor's default). If `eos` is missing or the hook process errors, the edit proceeds. A running `eos guard hook` can still return `permission: deny` during an active governed run. `/feature` does not need these hooks. Omit `hooks.json` if Engineering OS should stay optional.
 
 ## Authorization rules
 

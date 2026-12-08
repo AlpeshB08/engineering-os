@@ -1,29 +1,19 @@
 # Cursor Adapter
 
-## Install
+## Install — optional `/feature` only
 
-From the target repo:
+Does not install a mutation guard. Normal prompts stay on the project's own rules.
 
 ```bash
-mkdir -p .cursor/rules .cursor/hooks
-cp /path/to/engineering-os/adapters/cursor/.cursor/rules/engineering-os.mdc .cursor/rules/
-cp /path/to/engineering-os/adapters/cursor/.cursor/hooks.json .cursor/
-cp /path/to/engineering-os/adapters/cursor/.cursor/hooks/guard-implementation.sh .cursor/hooks/
-chmod +x .cursor/hooks/guard-implementation.sh
-cp /path/to/engineering-os/adapters/generic/AGENTS.md ./AGENTS.md
-cp /path/to/engineering-os/adapters/generic/ENGINEERING_OS.md ./ENGINEERING_OS.md
+mkdir -p .cursor/commands .cursor/skills/engineering-os-feature
+cp /path/to/engineering-os/adapters/cursor/.cursor/commands/feature.md .cursor/commands/
+cp /path/to/engineering-os/adapters/skill/engineering-os-feature/SKILL.md .cursor/skills/engineering-os-feature/
 ```
 
-Merge carefully if `AGENTS.md` already exists.
+Do not copy `.cursor/rules/engineering-os.mdc` (`alwaysApply: true` runs on every prompt) or `AGENTS.md`.
 
-## Mutation guard hooks (required for fail-closed enforcement)
+## Mutation guard hooks (optional hard mode)
 
-The adapter installs three fail-closed hooks (`preToolUse`, `beforeShellExecution`, `beforeMCPExecution`) that delegate to `eos guard hook`. They enforce the shared engine invariant:
+Shipped `.cursor/hooks.json` sets `failClosed: false` on `preToolUse`, `beforeShellExecution`, and `beforeMCPExecution`. Missing `eos` prints `{"permission":"allow"}` and exits 0.
 
-- Application mutation is permitted **only** when `current_phase === "implement"` and all required decisions/gates are satisfied.
-- `.engineering-os/**` remains writable during planning.
-- Initialized EOS **without** an active run denies governed application mutation.
-
-Requires `eos` on PATH (`npm link` from the Engineering OS package directory).
-
-See `.cursor/hooks/README.md` for hook semantics.
+Copy hooks only if you want the guard. Set `failClosed: true` only for hard blocking. With `eos` installed and `.engineering-os/` initialized, `eos guard hook` still denies application edits outside an approved implement phase. That deny needs `eos` on PATH. See `.cursor/hooks/README.md`.

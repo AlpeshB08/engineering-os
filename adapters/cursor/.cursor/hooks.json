@@ -5,19 +5,19 @@
       {
         "command": "./.cursor/hooks/guard-implementation.sh",
         "matcher": "Write|StrReplace|Delete|ApplyPatch|EditNotebook|Shell|run_terminal_cmd|Bash|CallDynamicTool",
-        "failClosed": true
+        "failClosed": false
       }
     ],
     "beforeShellExecution": [
       {
         "command": "./.cursor/hooks/guard-implementation.sh --shell",
-        "failClosed": true
+        "failClosed": false
       }
     ],
     "beforeMCPExecution": [
       {
         "command": "./.cursor/hooks/guard-implementation.sh --mcp",
-        "failClosed": true
+        "failClosed": false
       }
     ]
   }

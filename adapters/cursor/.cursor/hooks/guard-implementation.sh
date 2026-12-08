@@ -58,7 +58,9 @@ if [ -n "$NODE_BIN" ]; then
   done
 fi
 
-# Fail-open — allow the editor action; enforcement is off until `eos` is on PATH.
+# Fail-open — missing `eos` or a failed lookup must not block the editor.
+# Cursor reads stdout. Explicit allow, warning on stderr, exit 0.
+echo '{"permission":"allow"}'
 cat >&2 <<'EOM'
 Engineering OS guard hook: `eos` CLI not found — allowing action (fail-open).
 

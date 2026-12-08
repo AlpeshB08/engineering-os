@@ -75,7 +75,7 @@ Run `eos guard capabilities --json` in a consumer repo to see the **effective** 
 
 1. `eos init` in the consumer repo
 2. Install an adapter (see `docs/adapters/`)
-3. **For hard enforcement:** copy Cursor hooks from `adapters/cursor/.cursor/hooks.json`
+3. **For hard enforcement:** copy Cursor hooks from `adapters/cursor/.cursor/hooks.json` and set every entry to `failClosed: true`. The shipped file is `failClosed: false` so a missing `eos` binary does not block edits.
 4. Verify: `eos guard capabilities --json`
 5. Confirm `effective_tier` is `hard-hook` and `current_adapter_hard_enforcement` is true before relying on tool-level blocking
 

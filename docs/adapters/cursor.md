@@ -18,9 +18,11 @@ The rule instructs Cursor agents to:
 3. Fill required templates before coding
 4. Stop at pending gates
 
-## Mutation enforcement (required for hard blocking)
+## Mutation enforcement (optional)
 
-Install fail-closed hooks from `adapters/cursor/.cursor/hooks.json` (see adapter README).
+`/feature` does not need hooks. Skip `.cursor/hooks.json` and the `alwaysApply` rule if Engineering OS should not run on every prompt.
+
+The shipped `adapters/cursor/.cursor/hooks.json` sets `failClosed: false`. Missing `eos` allows the edit. Hard blocking still needs `failClosed: true` plus `eos guard hook`.
 
 Verify after install:
 

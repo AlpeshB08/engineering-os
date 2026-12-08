@@ -1,6 +1,6 @@
 ---
 name: engineering-os-feature
-description: Run the Engineering OS /feature workflow — turn a Jira ticket, Figma link or task description into an implemented, tested feature with clarification questions, a confirmed test-case list before any code, real executed tests, and a copy-pasteable regression suite. Use whenever the user pastes a ticket or Figma link, or asks to build or fix a feature end-to-end.
+description: Run the Engineering OS /feature workflow only when the user explicitly invokes /feature or asks to use Engineering OS. Do not use it for ordinary coding prompts.
 ---
 
 # Engineering OS `/feature`
